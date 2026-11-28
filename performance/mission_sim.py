@@ -40,7 +40,7 @@ def mission_sim(design_variables, verbose=False):
     charge_budget = init.battery_use * battery[1]  # 70 % of capacity [A s]
 
     # Takeoff
-    t_to, d_to, q_to = phases.takeoff(m, S, CL_max, T_max, polar, battery)
+    t_to, d_to, q_to = phases.takeoff(m, S, CL_max, T_max, polar, battery, power)
 
     # Loop through all cruise speeds
     max_T_mission = 0

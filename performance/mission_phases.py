@@ -19,8 +19,7 @@ def takeoff(
     T_static,
     polar,
     battery,
-    A_prop=0.03,
-    eta=0.6,
+    power,
     mu=0.08,
     CL_roll=0.3,
     dCD_gear=0.0,
@@ -50,9 +49,7 @@ def takeoff(
         L = q * CL_roll
         a = (T - D - mu * max(m * g - L, 0.0)) / m
 
-        # Shaft power
-        P_shaft = T * (v / 2 + math.sqrt(v**2 / 4 + T / (2 * rho * A_prop))) / eta
-        Q += helpers.battery_current(P_shaft, battery) * dt
+        Q += helpers.battery_current(power(T, v), battery) * dt
 
         v += a * dt
         s += v * dt
@@ -94,7 +91,7 @@ def pattern_lap(m, S, v, straight, radius, polar, battery, power):
 
 
 def cruise(m, S, v, polar, battery, power):
-    """4 laps of the cruise pattern (4 * 891 m = 3565 m, RFP: approx. 3570 m)."""
+    """4 laps of the cruise pattern (4 * 891 m = 3564 m, RFP: approx. 3570 m)."""
     t_lap, q_lap = pattern_lap(
         m, S, v, init.l_cruise_straight, init.r_cruise_turn, polar, battery, power
     )
