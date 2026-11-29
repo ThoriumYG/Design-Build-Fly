@@ -51,7 +51,7 @@ class WingObject:
             float
         ),  # ellipticity of wing (2 means perfect ellipse, 1 results in straight taper)
         n_panels: int,  # number of panels/positions. higher number means more accuracy, but also more calculation time in XFLR5
-        dihedral: float = 0,  # dihedral in degree (must be 0 for the wing)
+        dihedral: float = 0,  # dihedral in degree (must be 0 for the main wing)
         tip_twist: (
             float
         ) = 0,  # tip twist / washout of wing, needed to adjust lift distribution in [°]

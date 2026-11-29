@@ -1,19 +1,25 @@
 """
-Bridge between your WingObject (wing_creation.py) and the polar database.
+Bridge between WingObject (wing_creation.py) and the polar database.
 
-The geometry is split in two, because XFOIL and the 3D wing model need
-different things:
+The geometry is split in two:
 
   * airfoils   -> AirfoilSpec, the only geometry XFOIL sees
-  * stations   -> y, chord, twist, Re per spanwise station, used later by the
-                  lifting-line / 3D step to look up section coefficients
+  * stations   -> y, chord, twist, Re per spanwise station of `wing.table`
 
-Nothing here imports wing_creation.py; it only reads `wing.table` and
-`wing.NACA`, so it works with Wing, HTP, VTP and VTail alike.
+wing adapter only reads `wing.table`
+(columns y_offset, chord_length, twist) and `wing.NACA`, so it works with
+Wing, HTP, VTP and VTail alike.
 
-Per-section airfoils: if you later add an 'airfoil' column to `wing.table`
+Per-section airfoils: if you add an 'airfoil' column to `wing.table`
 (holding an AirfoilSpec or a NACA code per row), it is used automatically
 instead of `wing.NACA`.
+
+Reynolds numbers: for one wing at one flight speed, Re varies along
+the span due to chord variations. `re_samples` picks log-spaced Re
+values covering the Re range of the wing.
+
+The lifting-line bridge then interpolates each
+spanwise point to its own Re.
 """
 from __future__ import annotations
 
@@ -41,51 +47,42 @@ def wing_airfoils(wing) -> dict[str, AirfoilSpec]:
 
 
 def wing_stations(wing, velocity: float, nu: float = NU_SEA_LEVEL) -> pd.DataFrame:
-    """Spanwise station table with the local Reynolds number added."""
+    """Spanwise station table (y, chord, twist_deg, airfoil_key, Re), sorted by y."""
     t = wing.table
     if "airfoil" in t.columns:
         keys = [_as_spec(a).key for a in t["airfoil"]]
     else:
         keys = [AirfoilSpec.from_naca(wing.NACA).key] * len(t)
-    return pd.DataFrame({
+    df = pd.DataFrame({
         "y": t["y_offset"].to_numpy(float),
         "chord": t["chord_length"].to_numpy(float),
         "twist_deg": t["twist"].to_numpy(float),
         "airfoil_key": keys,
         "Re": velocity * t["chord_length"].to_numpy(float) / nu,
     })
+    return df.sort_values("y", ignore_index=True)
 
 
-def wing_re_range(wing, v_min: float, v_max: float, nu: float = NU_SEA_LEVEL
-                  ) -> tuple[float, float]:
-    """Re range the wing sees between v_min (e.g. stall speed) and v_max.
-    Uses the smallest chord at v_min and the largest chord at v_max."""
-    c = wing.table["chord_length"].to_numpy(float)
-    c = c[c > 0]
-    return v_min * c.min() / nu, v_max * c.max() / nu
+def re_samples(re_needed, n_re: int = 5, re_floor: float = 3e4) -> np.ndarray:
+    """`n_re` log-spaced Reynolds numbers covering min..max of `re_needed`,
+    rounded to 3 significant figures. Values below `re_floor` (tiny tip
+    chords) are raised to it: XFOIL is unreliable there and the solver
+    clamps to the lowest run anyway."""
+    r = np.asarray(re_needed, float)
+    r = np.maximum(r[np.isfinite(r)], re_floor)
+
+    ## Max and min are extracted from Re number range of the full wing.
+    lo, hi = r.min(), r.max()
+
+    # In case the range is very small, just return the geometric mean (1 value).
+    if hi / lo < 1.05 or n_re < 2:
+        vals = [np.sqrt(lo * hi)]
+    else:
+        vals = np.geomspace(lo, hi, n_re)
+    return np.unique([float(f"{v:.3g}") for v in vals])
 
 
-def wing_polars(wing, db: PolarDatabase, v_min: float, v_max: float,
-                nu: float = NU_SEA_LEVEL) -> dict[str, PolarGrid]:
-    """Polar grids for every airfoil on the wing, covering its full Re range.
+def wing_polars(wing, db: PolarDatabase, re_values) -> dict[str, PolarGrid]:
+    """PolarGrid at `re_values` for every airfoil on the wing.
     Returns {airfoil_key: PolarGrid}; join to stations via 'airfoil_key'."""
-    re_lo, re_hi = wing_re_range(wing, v_min, v_max, nu)
-    return {k: db.get_polar(spec, re_lo, re_hi) for k, spec in wing_airfoils(wing).items()}
-
-
-def station_coefficients(stations: pd.DataFrame, polars: dict[str, PolarGrid],
-                         alpha_local) -> pd.DataFrame:
-    """Look up cl, cd, cm at each station for given local angles of attack
-    [deg] (one value, or one per station). This is the call a lifting-line
-    solver makes every iteration."""
-    alpha_local = np.broadcast_to(np.asarray(alpha_local, float), (len(stations),))
-    out = stations.copy()
-    out["alpha_local"] = alpha_local
-    for col in ("cl", "cd", "cm", "cl_max"):
-        out[col] = np.nan
-    for key, grid in polars.items():
-        m = (stations["airfoil_key"] == key).to_numpy()
-        cl, cd, cm = grid.coefficients(alpha_local[m], stations["Re"].to_numpy()[m])
-        out.loc[m, "cl"], out.loc[m, "cd"], out.loc[m, "cm"] = cl, cd, cm
-        out.loc[m, "cl_max"] = grid.scalar_at("cl_max", stations["Re"].to_numpy()[m])
-    return out
+    return {k: db.get_polar(spec, re_values) for k, spec in wing_airfoils(wing).items()}

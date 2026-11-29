@@ -112,7 +112,7 @@ class XfoilRunner:
         tmp = Path(tempfile.mkdtemp(prefix="xf_", dir=self.workdir_root))
         try:
             files = [(f"u{i:02d}.pol", f"d{i:02d}.pol") for i in range(len(re_list))]
-            script = self._script(airfoil.xfoil_load_commands(tmp), re_list, s, files)
+            script = self._script(airfoil.xfoil_load_commands(), re_list, s, files)
             log = open(tmp / "xfoil.log", "w") if self.keep_files else subprocess.DEVNULL
             try:
                 subprocess.run([self.xfoil_path], input="\n".join(script) + "\n",

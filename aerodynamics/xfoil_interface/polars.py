@@ -1,5 +1,6 @@
 """
 PolarGrid: one airfoil's 2D polars on a regular (Re, alpha) grid.
+SectionPolar: a 1D slice of it at one Re (what the lifting-line bridge uses).
 
   * cl, cd, cm are (n_re, n_alpha) arrays; NaN where XFOIL did not converge.
   * Short interior gaps (isolated failed points) are filled linearly in alpha;
@@ -11,12 +12,25 @@ PolarGrid: one airfoil's 2D polars on a regular (Re, alpha) grid.
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 from scipy.interpolate import RegularGridInterpolator
+
+
+@dataclass(frozen=True)
+class SectionPolar:
+    """One airfoil at one Reynolds number: plain arrays, alpha in degrees.
+    cl/cd/cm are NaN where XFOIL did not converge (usually beyond stall)."""
+    airfoil_name: str
+    re: float
+    alpha_deg: np.ndarray
+    cl: np.ndarray
+    cd: np.ndarray
+    cm: np.ndarray
 
 
 class PolarGrid:
@@ -81,6 +95,23 @@ class PolarGrid:
             pts = np.column_stack([log_re.ravel(), alpha.ravel()])
             out = [self._interpolators[k](pts).reshape(alpha.shape) for k in ("cl", "cd", "cm")]
         return tuple(o if o.ndim else float(o) for o in out)
+
+    def at_re(self, re: float) -> "SectionPolar":
+        """1D polar (on this grid's alpha points) at one Reynolds number,
+        linear in log Re between the bracketing XFOIL runs, clamped at the
+        grid ends. A point is NaN if either bracketing run is NaN there."""
+        re = float(re)
+        if len(self.re) == 1:
+            i, w = 0, 0.0
+        else:
+            x = np.log(np.clip(re, self.re[0], self.re[-1]))
+            lr = np.log(self.re)
+            i = int(np.clip(np.searchsorted(lr, x) - 1, 0, len(lr) - 2))
+            w = float((x - lr[i]) / (lr[i + 1] - lr[i]))
+        def mix(a):
+            return a[i] if w == 0.0 else (1 - w) * a[i] + w * a[i + 1]
+        return SectionPolar(self.airfoil_name, re, self.alpha.copy(),
+                            mix(self.cl), mix(self.cd), mix(self.cm))
 
     # ------------------------------------------------------------ derived data
     def summary(self, linear_window=(-2.0, 6.0)) -> pd.DataFrame:
