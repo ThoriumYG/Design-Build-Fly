@@ -85,13 +85,7 @@ class WingObject:
             NACA = (4 - len(NACA)) * "0" + NACA
         self.NACA = NACA
 
-        self.cmac = (
-            2
-            / 3
-            * self.root_chord
-            * (1 + self.taper_ratio + self.taper_ratio**2)
-            / (1 + self.taper_ratio)
-        )
+        self.cmac = self.mean_aerodynamic_chord()
 
         self.table = pd.DataFrame()
         self.create_table()
@@ -108,6 +102,14 @@ class WingObject:
         """Wing reference area: S = 2 * integral of c(y) dy over the half-span."""
         integral, _ = quad(self.chord, 0.0, 1.0)  # integral of c over non dimensional eta
         return self.wing_span * integral  # 2 * (b/2) * integral
+
+    def mean_aerodynamic_chord(self):
+        """MAC = (2/S) * integral of c(y)^2 dy over the half-span
+        = integral(c^2 d eta) / integral(c d eta).
+        Reduces to 2/3 c_r (1 + lam + lam^2) / (1 + lam) for ellipticity = 1."""
+        num, _ = quad(lambda eta: self.chord(eta) ** 2, 0.0, 1.0)
+        den, _ = quad(self.chord, 0.0, 1.0)
+        return num / den
 
     def aspect_ratio(self):
         return self.wing_span**2 / self.area()
