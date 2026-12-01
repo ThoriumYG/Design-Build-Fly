@@ -11,17 +11,23 @@ Simulates the mission for a given configuration and returns T_mission.
 4b. If not iterated through all v_cruise, continue with next at 2b.
 5. Pick best cruise speed for current config (= max T_mission).
 6. Return T_mission.
+
+Cruise speeds the aircraft cannot fly (CL, thrust or battery limits) are skipped.
+If no cruise speed is feasible, T_mission = 0. If take-off fails, d_to = inf.
 """
+
+import math
 
 import initializations as init
 from aerodynamics import aerodynamics
 from performance import mission_phases as phases
+from performance.helpers import InfeasibleError
 from propulsion import propulsion
 from structure import structures
 
 
 def mission_sim(design_variables, verbose=False):
-    """Simulate the whole mission and return T_mission [s]."""
+    """Simulate the whole mission and return (T_mission [s], d_to [m])."""
     dv = design_variables
 
     # Inputs from the team files
@@ -36,45 +42,70 @@ def mission_sim(design_variables, verbose=False):
     def power(T, v):  # battery power [W] for thrust T at speed v
         return propulsion.battery_power_over_thrust(dv, T, v)
 
+    def thrust_available(v):  # max. thrust [N] at airspeed v
+        # Placeholder: static thrust at every speed (optimistic).
+        # Replace with T(v) once the team has decided on point 2.
+        return T_max
+
     # Mission
     charge_budget = init.battery_use * battery[1]  # 70 % of capacity [A s]
 
     # Takeoff
-    t_to, d_to, q_to = phases.takeoff(m, S, CL_max, T_max, polar, battery, power)
+    try:
+        t_to, d_to, q_to = phases.takeoff(m, S, CL_max, T_max, polar, battery, power)
+    except InfeasibleError as err:
+        if verbose:
+            print(f"take-off not possible: {err}")
+        return 0.0, math.inf
 
     # Loop through all cruise speeds
-    max_T_mission = 0
-    v_cruise_max_T = 0
+    best = None  # (T_mission, v_cruise, phase results)
     for v_c in v_cruise:
-        # Climb
-        t_cl, q_cl = phases.climb(m, S, v_c, polar, battery, power)
-        # Cruise
-        t_cr, q_cr = phases.cruise(m, S, v_c, polar, battery, power)
+        try:
+            t_cl, q_cl = phases.climb(
+                m, S, v_c, polar, battery, power, CL_max=CL_max, T_avail=thrust_available
+            )
+            t_cr, q_cr = phases.cruise(
+                m, S, v_c, polar, battery, power, CL_max=CL_max, T_avail=thrust_available
+            )
+            charge_left = charge_budget - (q_to + q_cl + q_cr)
+            if charge_left <= 0:
+                raise InfeasibleError(
+                    f"{init.battery_use:.0%} of capacity used before recon starts"
+                )
+            t_re, q_re = phases.recon(
+                m, S, charge_left, polar, battery, power,
+                CL_max=CL_max, T_avail=thrust_available,
+            )
+        except InfeasibleError as err:
+            if verbose:
+                print(f"v_cruise = {v_c} m/s not feasible: {err}")
+            continue
 
-        # Check if enough charge available before going into reconnaissance
-        charge_left = charge_budget - (q_to + q_cl + q_cr)
-        if charge_left <= 0:  # 70 % used before the recon starts
-            T_mission, q_re = 0.0, 0.0  # -> design not valid
-        else:
-            # Reconnaissance
-            T_mission, q_re = phases.recon(m, S, charge_left, polar, battery, power)
+        # Store highest mission time, its cruise velocity and its phase results
+        if best is None or t_re > best[0]:
+            phase_results = [
+                ("take-off", t_to, q_to),
+                ("climb", t_cl, q_cl),
+                ("cruise", t_cr, q_cr),
+                ("recon", t_re, q_re),
+            ]
+            best = (t_re, v_c, phase_results)
 
-        # Store highest mission time and corresponding cruise velocity
-        if T_mission > max_T_mission:
-            max_T_mission = T_mission
-            v_cruise_max_T = v_c
+    if best is None:
+        if verbose:
+            print("No feasible cruise speed -> design not valid.")
+        return 0.0, d_to
+
+    max_T_mission, v_cruise_max_T, phase_results = best
 
     if verbose:
         print(f"{'phase':<10}{'time [s]':>10}{'charge [mAh]':>14}")
-        for name, t, q in [
-            ("take-off", t_to, q_to),
-            ("climb", t_cl, q_cl),
-            ("cruise", t_cr, q_cr),
-            ("recon", max_T_mission, q_re),
-        ]:
+        for name, t, q in phase_results:
             print(f"{name:<10}{t:10.1f}{q / 3.6:14.0f}")
         print(
-            f"T_mission = {max_T_mission:.0f} s ({max_T_mission / 60:.1f} min) at v_cruise = {v_cruise_max_T} m/s"
+            f"T_mission = {max_T_mission:.0f} s ({max_T_mission / 60:.1f} min) "
+            f"at v_cruise = {v_cruise_max_T} m/s"
         )
 
     return max_T_mission, d_to
