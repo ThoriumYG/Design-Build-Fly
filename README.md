@@ -17,6 +17,9 @@
 	- `python -m performance.score_calculation`
 	- `python -m performance.mission_sim`
 	- `python -m aerodynamics.aero_coefficients`
+	- `python -m aerodynamics.aerodynamics` (aerodynamic report of the baseline design)
+- The aerodynamics needs XFOIL. Set the `XFOIL_PATH` environment variable to the executable
+  (default `C:\xfoil\xfoil.exe`, see `AERO_SETTINGS` in `analysis_and_optimization/baseline_design.py`).
 - Running a file from inside its folder (e.g. `cd aerodynamics && python aero_coefficients.py`)
   does not work, because imports are relative to the repository root.
 
