@@ -512,7 +512,7 @@ def aspect_ratio(span, S):
 def mean_aerodynamic_chord(c_root, taper):
     """c_mac of a trapezoidal wing = 2/3 c_root (1 + l + l^2)/(1 + l)  [m]."""
     return 2.0 / 3.0 * c_root * (1 + taper + taper**2) / (1 + taper)
-
+# MUST IMPLEMENT NEW MEHOD FOR ELLIPICAL WING GEOMETRIES
 
 # --- step 3: airfoil (2D, XFOIL) ----------------------------------------------
 def airfoil_polar(naca, reynolds):
@@ -717,3 +717,53 @@ if __name__ == "__main__":
     from aerodynamics import aerodynamics as _aero
 
     _aero.main()
+# --- step 6: stability ---------------------------------------------------------
+
+def neutral_point_from_polar(x_CG, c_mac, dCM_dCL):
+    """Neutral point position [m] from the pitching moment
+    gradient with respect to the aircraft lift coefficient.
+    Pitching moment must be referenced to the CG,
+    with positive moment being nose-up."""
+
+    return x_CG - c_mac * dCM_dCL
+
+def neutral_point(CM_alpha_W, CM_alpha_fus, CM_alpha_HT, CL_alpha_W, CL_alpha_HT, c_mac):
+    """Neutral point position [m] using the pitching moment
+    and lift derivatives of the individual aircraft components.
+    Moment terms follow the sign convention of the lecture equation."""
+
+    return c_mac * ((CM_alpha_W - CM_alpha_fus + CM_alpha_HT)/ (CL_alpha_W + CL_alpha_HT))
+
+
+def neutral_point_expanded(CL_alpha_W, x_AC_W, CM_alpha_fus, CL_alpha_HT_isolated, x_AC_HT,
+                           q_HT_over_q, dalpha_HT_dalpha, S_HT, S, c_mac):
+    """Neutral point position [m] using individual aerodynamic
+    centre positions, lift-curve slopes, tail dynamic pressure
+    ratio and downwash correction."""
+
+    CL_alpha_HT = (q_HT_over_q * dalpha_HT_dalpha * (S_HT / S) * CL_alpha_HT_isolated)
+
+    return (CL_alpha_W * x_AC_W - CM_alpha_fus * c_mac + CL_alpha_HT * x_AC_HT) / (CL_alpha_W + CL_alpha_HT)
+
+"""
+Variable conventions for neutral point calculation:
+----------------------------------------------------------------------------
+CM_alpha_W           Wing pitching moment contribution             [1/rad]
+CM_alpha_fus         Fuselage pitching moment derivative          [1/rad]
+CM_alpha_HT          Tail pitching moment contribution             [1/rad]
+CL_alpha_W           Wing lift-curve slope                        [1/rad]
+CL_alpha_HT          Effective tail lift-curve slope              [1/rad]
+CL_alpha_HT_isolated Isolated tail lift-curve slope               [1/rad]
+x_AC_W               Wing aerodynamic centre position            [m]
+x_AC_HT              Tail aerodynamic centre position            [m]
+q_HT_over_q          Tail-to-freestream dynamic pressure ratio     [-]
+dalpha_HT_dalpha     Tail AoA gradient (1 - downwash gradient)     [-]
+S_HT                 Horizontal tail reference area               [m^2]
+S                    Wing reference area                          [m^2]
+c_mac                Wing mean aerodynamic chord                  [m]
+x_NP                 Aircraft neutral point position              [m]
+
+All longitudinal positions share the wing root leading edge as
+their reference origin, positive towards the tail.
+Moment contributions follow the lecture equation's sign convention.
+"""

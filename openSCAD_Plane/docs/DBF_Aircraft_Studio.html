@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>DBF Aircraft Studio – Technical Description</title>
+<style>
+@page { size: A4; margin: 18mm 17mm 18mm 17mm; }
+body { font-family: "Segoe UI", Arial, sans-serif; font-size: 10.3pt; line-height: 1.45; color: #1d2430; }
+h1 { font-size: 22pt; margin: 0 0 4pt; color: #0f2a52; }
+h2 { font-size: 14pt; color: #0f2a52; border-bottom: 1.5pt solid #2d6fd6; padding-bottom: 2pt; margin: 18pt 0 8pt; page-break-after: avoid; }
+h3 { font-size: 11.5pt; color: #1f4c8f; margin: 12pt 0 4pt; page-break-after: avoid; }
+p { margin: 4pt 0 6pt; text-align: justify; }
+code, .mono { font-family: Consolas, "JetBrains Mono", monospace; font-size: 9.3pt; background: #eef2f8; padding: 0 2pt; border-radius: 2pt; }
+pre { font-family: Consolas, monospace; font-size: 8.8pt; background: #f3f6fb; border: 0.6pt solid #d5deeb; border-radius: 3pt; padding: 6pt 8pt; white-space: pre-wrap; page-break-inside: avoid; }
+table { border-collapse: collapse; width: 100%; margin: 6pt 0 10pt; font-size: 9.4pt; page-break-inside: avoid; }
+th, td { border: 0.6pt solid #c9d3e1; padding: 3pt 5pt; vertical-align: top; text-align: left; }
+th { background: #e6edf7; color: #0f2a52; }
+.cover { border-left: 5pt solid #2d6fd6; padding: 4pt 0 4pt 12pt; margin-bottom: 14pt; }
+.sub { color: #55627a; font-size: 11pt; }
+.meta { color: #55627a; font-size: 9pt; margin-top: 6pt; }
+.box { border: 0.8pt solid #c9d3e1; background: #f7f9fc; border-radius: 4pt; padding: 6pt 9pt; margin: 8pt 0; page-break-inside: avoid; }
+.note { border-left: 3pt solid #f0a33a; background: #fff8ec; padding: 5pt 9pt; margin: 8pt 0; page-break-inside: avoid; }
+.ok { border-left: 3pt solid #3fb983; background: #effaf4; padding: 5pt 9pt; margin: 8pt 0; page-break-inside: avoid; }
+figure { margin: 8pt 0 12pt; text-align: center; page-break-inside: avoid; }
+figure img { width: 100%; border: 0.6pt solid #c9d3e1; border-radius: 3pt; }
+figcaption { font-size: 8.8pt; color: #55627a; margin-top: 3pt; }
+.toc li { margin: 1pt 0; }
+.pb { page-break-before: always; }
+svg text { font-family: "Segoe UI", Arial, sans-serif; }
+ol, ul { margin: 3pt 0 6pt 16pt; padding: 0; }
+li { margin: 1.5pt 0; }
+</style>
+</head>
+<body>
+
+<div class="cover">
+  <h1>DBF Aircraft Studio</h1>
+  <div class="sub">Technical description of the live geometry and mission tool<br>TUM Design/Build/Fly WS 2026/27</div>
+  <div class="meta">Location: <span class="mono">openSCAD_Plane/live/</span> · Start: <span class="mono">start_app.bat</span> → http://127.0.0.1:8765 · Version: 02.12.2026</div>
+</div>
+
+<div class="box">
+<b>Summary.</b> DBF Aircraft Studio is a small local web application. It reads the team repository
+(<span class="mono">ThoriumYG/Design-Build-Fly</span>), calls the functions written by the
+Aerodynamics, Structures, Propulsion and Performance teams, and shows the result in two pages:
+a live 3D model of the aircraft (<b>Geometry</b>) and an animated simulation of the RFP flight
+mission with phase times and score (<b>Mission</b>). The tool does not contain its own physics:
+every number that is calculated comes from a function in the repository. It synchronises with
+GitHub every 15 s, so a change pushed by any team member appears in the tool within seconds.
+</div>
+
+<h3>Contents</h3>
+<ol class="toc">
+  <li>Purpose and motivation</li>
+  <li>System overview (architecture and data flow)</li>
+  <li>Where the numbers come from (inputs vs. calculated values)</li>
+  <li>Geometry page</li>
+  <li>Mission page</li>
+  <li>GitHub synchronisation</li>
+  <li>Software components</li>
+  <li>Units and conventions</li>
+  <li>Limitations, assumptions and findings</li>
+  <li>How to use / how to extend</li>
+</ol>
+
+<h2>1. Purpose and motivation</h2>
+<p>In the DBF project every sub-team implements its part of the aircraft as Python functions with
+one common argument, <span class="mono">design_variables</span> (see <span class="mono">baseline_design.py</span>).
+The results of one team are inputs of another (e.g. Performance needs the mass from Structures
+and the drag polar from Aerodynamics). Without a common view it is difficult to see how a change in
+one file affects the aircraft and the score. The tool was built for four reasons:</p>
+<ol>
+  <li><b>One source of truth.</b> All values are read from the repository; nobody copies numbers by hand.</li>
+  <li><b>Immediate feedback.</b> A change (in the repository or via a slider) updates the 3D geometry,
+      the derived geometry values, the mission time and the score within about one second.</li>
+  <li><b>Consistency checks.</b> RFP rules and inconsistencies between files become visible
+      (e.g. span &gt; 2 m, tail area &gt; 20 %, <span class="mono">cruise_speed &lt; v_stall + 3</span>).</li>
+  <li><b>Integration test.</b> Functions that are not implemented yet are listed; as soon as a team
+      implements them, the tool uses the real values automatically.</li>
+</ol>
+
+<h2>2. System overview</h2>
+<p>The tool consists of a Python back end (a small local web server) and two browser pages.
+The figure shows the data flow from GitHub to the screen.</p>
+
+<figure>
+<svg viewBox="0 0 760 300" width="100%" xmlns="http://www.w3.org/2000/svg">
+  <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#2d6fd6"/></marker></defs>
+  <g font-size="11">
+    <rect x="10" y="20" width="140" height="60" rx="8" fill="#e6edf7" stroke="#2d6fd6"/>
+    <text x="80" y="45" text-anchor="middle" font-weight="bold">GitHub</text>
+    <text x="80" y="62" text-anchor="middle" font-size="9.5">ThoriumYG/Design-Build-Fly</text>
+
+    <rect x="10" y="130" width="140" height="70" rx="8" fill="#e6edf7" stroke="#2d6fd6"/>
+    <text x="80" y="155" text-anchor="middle" font-weight="bold">Local repo clone</text>
+    <text x="80" y="172" text-anchor="middle" font-size="9.5">E:\Design_Build_Fly\</text>
+    <text x="80" y="185" text-anchor="middle" font-size="9.5">Design-Build-Fly</text>
+    <line x1="80" y1="80" x2="80" y2="128" stroke="#2d6fd6" stroke-width="1.6" marker-end="url(#ar)"/>
+    <text x="88" y="100" font-size="9.5">git_sync.py</text>
+    <text x="88" y="113" font-size="9.5">pull every 15 s</text>
+
+    <rect x="230" y="95" width="250" height="150" rx="8" fill="#f3f6fb" stroke="#55627a"/>
+    <text x="355" y="115" text-anchor="middle" font-weight="bold">app.py (local web server)</text>
+    <rect x="245" y="125" width="220" height="30" rx="5" fill="#fff" stroke="#9aa8bd"/>
+    <text x="355" y="144" text-anchor="middle">file watcher (0.5 s) → repo_bridge.py</text>
+    <rect x="245" y="162" width="220" height="30" rx="5" fill="#fff" stroke="#9aa8bd"/>
+    <text x="355" y="181" text-anchor="middle">mission_bridge.py (per request)</text>
+    <rect x="245" y="199" width="220" height="30" rx="5" fill="#fff" stroke="#9aa8bd"/>
+    <text x="355" y="218" text-anchor="middle">fresh Python process, python -B</text>
+    <line x1="152" y1="165" x2="228" y2="165" stroke="#2d6fd6" stroke-width="1.6" marker-end="url(#ar)"/>
+    <text x="160" y="157" font-size="9.5">import team modules</text>
+
+    <rect x="560" y="40" width="190" height="70" rx="8" fill="#effaf4" stroke="#3fb983"/>
+    <text x="655" y="65" text-anchor="middle" font-weight="bold">Geometry page</text>
+    <text x="655" y="82" text-anchor="middle" font-size="9.5">three.js 3D model, sliders,</text>
+    <text x="655" y="95" text-anchor="middle" font-size="9.5">geometry metrics</text>
+    <rect x="560" y="140" width="190" height="70" rx="8" fill="#effaf4" stroke="#3fb983"/>
+    <text x="655" y="165" text-anchor="middle" font-weight="bold">Mission page</text>
+    <text x="655" y="182" text-anchor="middle" font-size="9.5">RFP route, animation,</text>
+    <text x="655" y="195" text-anchor="middle" font-size="9.5">phases, score</text>
+    <rect x="560" y="235" width="190" height="50" rx="8" fill="#fff8ec" stroke="#f0a33a"/>
+    <text x="655" y="257" text-anchor="middle" font-weight="bold">OpenSCAD (optional)</text>
+    <text x="655" y="272" text-anchor="middle" font-size="9.5">app_live.scad, full model</text>
+    <line x1="482" y1="135" x2="558" y2="80" stroke="#2d6fd6" stroke-width="1.6" marker-end="url(#ar)"/>
+    <line x1="482" y1="175" x2="558" y2="175" stroke="#2d6fd6" stroke-width="1.6" marker-end="url(#ar)"/>
+    <line x1="482" y1="225" x2="558" y2="258" stroke="#2d6fd6" stroke-width="1.6" marker-end="url(#ar)"/>
+    <text x="488" y="98" font-size="9.5">live push (SSE)</text>
+    <text x="490" y="170" font-size="9.5">HTTP / JSON</text>
+    <text x="478" y="262" font-size="9.5">live_params.scad</text>
+  </g>
+</svg>
+<figcaption>Figure 1: Data flow. GitHub → local clone → Python bridges → browser pages (and optionally OpenSCAD).</figcaption>
+</figure>
+
+<p><b>How an update travels:</b></p>
+<ol>
+  <li>A team member pushes a commit to GitHub.</li>
+  <li><span class="mono">git_sync.py</span> detects it within 15 s and fast-forwards the local clone.</li>
+  <li>The file watcher in <span class="mono">app.py</span> notices that a <span class="mono">.py</span> file changed (checked every 0.5 s).</li>
+  <li><span class="mono">repo_bridge.py</span> starts a fresh Python process, imports the team modules and evaluates the functions.</li>
+  <li>The server pushes the new state to all open pages (Server-Sent Events); the pages redraw and the Mission page re-runs the mission.</li>
+</ol>
+<p>A fresh Python process is used for every evaluation so that changed modules are always re-imported
+(no stale module cache). It runs with <span class="mono">python -B</span>, so no <span class="mono">__pycache__</span>
+files are written into the team repository.</p>
+
+<h2 class="pb">3. Where the numbers come from</h2>
+<p>The tool follows exactly the same pattern as <span class="mono">performance/mission_sim.py</span>:
+the <b>design variables</b> are the inputs, the <b>team functions</b> calculate everything else.</p>
+
+<h3>3.1 Inputs: <span class="mono">analysis_and_optimization/baseline_design.py</span></h3>
+<table>
+<tr><th>Key in BASELINE_DESIGN</th><th>Meaning</th><th>Unit</th><th>Current value</th></tr>
+<tr><td class="mono">cruise_speed</td><td>speed for climb and the 4 cruise laps (array of candidates)</td><td>m/s</td><td>11 … 25</td></tr>
+<tr><td class="mono">max_velocity</td><td>highest level-flight speed (RFP ≥ 25)</td><td>m/s</td><td>25.0</td></tr>
+<tr><td class="mono">wing_span</td><td>tip to tip (RFP ≤ 2.0)</td><td>m</td><td>1.8</td></tr>
+<tr><td class="mono">wing_area</td><td>wing reference area</td><td>m²</td><td>0.40</td></tr>
+<tr><td class="mono">wing_taper_ratio</td><td>tip chord / root chord</td><td>–</td><td>0.6</td></tr>
+<tr><td class="mono">battery, motor, propeller</td><td>keys of the component tables in initializations.py</td><td>text</td><td>3S_2200_20C, A30-22S, APC_9x6</td></tr>
+</table>
+<p>The dictionary is passed unchanged to the team functions. Two optional overrides exist, and they are
+<b>never written back</b> to the repository: the <span class="mono">cruise_speed</span> chosen on the Mission page, and
+(if “use Geometry page” is ticked) <span class="mono">wing_span</span> / <span class="mono">wing_area</span> from the Geometry page.</p>
+
+<h3>3.2 Calculated values: team functions</h3>
+<table>
+<tr><th>File</th><th>Function</th><th>Used for</th></tr>
+<tr><td rowspan="6" class="mono">aerodynamics/<br>aerodynamics.py</td><td class="mono">wing_planform()</td><td>root chord, taper, NACA airfoil, washout, spar position → 3D wing</td></tr>
+<tr><td class="mono">wing_area()</td><td>S for all mission phases, comparison with the 3D model</td></tr>
+<tr><td class="mono">CL_max()</td><td>stall speed, lift-off speed</td></tr>
+<tr><td class="mono">CLCD_polar()</td><td>drag in every flight phase</td></tr>
+<tr><td class="mono">stall_speed()</td><td>v_stall, f_stall, RFP speed check</td></tr>
+<tr><td class="mono">NP_position()</td><td>neutral-point marker (not implemented yet)</td></tr>
+<tr><td rowspan="2" class="mono">structure/<br>structures.py</td><td class="mono">aircraft_mass()</td><td>mass in every phase</td></tr>
+<tr><td class="mono">CG_position()</td><td>CG marker (not implemented yet)</td></tr>
+<tr><td rowspan="4" class="mono">propulsion/<br>propulsion.py</td><td class="mono">max_thrust()</td><td>take-off thrust, available thrust</td></tr>
+<tr><td class="mono">battery()</td><td>capacity, 70 % budget, battery model</td></tr>
+<tr><td class="mono">battery_power_over_thrust()</td><td>electrical power → current → charge</td></tr>
+<tr><td class="mono">total_component_cost()</td><td>cost in the score</td></tr>
+<tr><td rowspan="2" class="mono">performance/</td><td class="mono">mission_phases.takeoff / climb / cruise / recon()</td><td>phase time, distance and charge</td></tr>
+<tr><td class="mono">score_calculation.calc_score()</td><td>mission score</td></tr>
+<tr><td class="mono">initializations.py</td><td>constants</td><td>route sizes, n_laps, h_cruise, vz_climb, 70 % limit, v_recon, dv_stall_margin, component tables</td></tr>
+</table>
+<div class="ok"><b>Why functions and not numbers?</b> Today <span class="mono">wing_area()</span> simply returns the
+value from the design variables. When the Aerodynamics team replaces it by an XFLR5 calculation, the tool
+uses the new result without any change, because it always calls the function.</div>
+<div class="note"><b>Not in the repository yet:</b> tail dimensions and wing ellipticity. They are taken from the
+OpenSCAD model defaults. Following the team decision, only the tail <i>type</i> (conventional, T-tail, V-tail) can be chosen.</div>
+
+<h2 class="pb">4. Geometry page</h2>
+<figure><img src="geometry.jpg" alt="Geometry page"><figcaption>Figure 2: Geometry page – parameter panel (left), live 3D model, geometry metrics (bottom), source legend (top right).</figcaption></figure>
+
+<h3>4.1 3D model</h3>
+<p>The model is drawn in the browser with three.js. The outer shape is generated with the <b>same formulas as the
+OpenSCAD model</b> (<span class="mono">wing.scad</span>, <span class="mono">naca.scad</span>, <span class="mono">tailplane.scad</span>,
+<span class="mono">fuselage.scad</span>), translated to JavaScript. OpenSCAD itself is too slow for live use
+(about 55 s for one wing half, about 4 min for the full aircraft), the browser version updates in milliseconds.</p>
+<ul>
+  <li><b>Airfoil:</b> NACA 4-digit, thickness
+  y<sub>t</sub> = 5t(0.2969√x − 0.1260x − 0.3516x² + 0.2843x³ − 0.1036x⁴) + t<sub>TE</sub>/(2l)·x⁴,
+  camber line and its angle θ, upper/lower surface rotated by θ (as in <span class="mono">naca.scad</span>).</li>
+  <li><b>Planform:</b> super-ellipse chord distribution c(y) = c<sub>root</sub>·(1 − η<sup>n</sup>(1 − λ<sup>n</sup>))<sup>1/n</sup>,
+  η = y/s, n = ellipticity, λ = taper ratio; spanwise stations with sine spacing; all sections are aligned at the spar position.</li>
+  <li><b>Washout:</b> linear twist η·washout about the spar line.</li>
+  <li><b>Other parts:</b> fuselage side profile with canopy, tail boom (1 m), wing joiner, motor, spinner, propeller disc,
+  landing gear (tricycle or taildragger), servos, sensors; positions from <span class="mono">fixed_values.scad</span>.</li>
+</ul>
+<p>Inner structure (spar caps, shear webs, cut-outs) exists only in OpenSCAD. The button <b>Open in OpenSCAD</b>
+opens the full model (<span class="mono">app_live.scad</span>) with the current values; with
+“Automatic Reload and Preview” enabled, OpenSCAD follows the sliders.</p>
+
+<h3>4.2 Parameter panel and value sources</h3>
+<p>Each parameter carries a badge that shows where its current value comes from:</p>
+<table>
+<tr><th>Badge</th><th>Meaning</th></tr>
+<tr><td><b style="color:#2e9e6a">repo</b></td><td>value comes from the repository (e.g. <span class="mono">wing_planform()</span>)</td></tr>
+<tr><td><b style="color:#c77d17">manual</b></td><td>changed by the user with a slider; click to return to the repo value</td></tr>
+<tr><td><b style="color:#55627a">model</b></td><td>OpenSCAD default, the repository has no value for it</td></tr>
+</table>
+<p>Names follow the repository (<span class="mono">wing_span</span>, <span class="mono">wing_inner_chord</span>,
+<span class="mono">wing_taper_ratio</span>, <span class="mono">wing_spar_pos</span>, <span class="mono">wing_washout</span>,
+<span class="mono">wing_NACA</span>, <span class="mono">motor</span>, <span class="mono">propeller</span>, <span class="mono">battery</span>),
+values are shown in SI units (angles in degrees for readability).</p>
+
+<h3>4.3 Geometry metrics (from the 3D model)</h3>
+<table>
+<tr><th>Quantity</th><th>Definition</th></tr>
+<tr><td>wing area S</td><td>S = c<sub>root</sub>·b<sub>fuselage</sub> + 2∫<sub>0</sub><sup>s</sup> c(y) dy (fuselage section included)</td></tr>
+<tr><td>aspect ratio AR</td><td>AR = b² / S</td></tr>
+<tr><td>mean aerodynamic chord c<sub>mac</sub></td><td>c<sub>mac</sub> = (1/S)∫ c(y)² dy</td></tr>
+<tr><td>S_HT, S_VT</td><td>horizontal / vertical tail area with the same chord law</td></tr>
+<tr><td>tail arm l_HT</td><td>distance between the quarter-chord points of the wing MAC and the tail MAC</td></tr>
+<tr><td>V_HT, V_VT</td><td>V<sub>HT</sub> = S<sub>HT</sub>·l<sub>HT</sub>/(S·c<sub>mac</sub>), V<sub>VT</sub> = S<sub>VT</sub>·l<sub>HT</sub>/(S·b)</td></tr>
+<tr><td>RFP checks</td><td>b ≤ 2.0 m, (S<sub>HT</sub> + S<sub>VT</sub>)/S &lt; 20 % (<span class="mono">tail_area_ratio_max</span>)</td></tr>
+</table>
+<p>The model area is compared with <span class="mono">aerodynamics.wing_area()</span>. At the moment the model is
+6.5 % larger (0.426 m² vs. 0.400 m²) because the repository assumes a trapezoidal wing while the OpenSCAD wing is
+elliptical (ellipticity 1.5).</p>
+
+<h2 class="pb">5. Mission page</h2>
+<figure><img src="mission.jpg" alt="Mission page"><figcaption>Figure 3: Mission page – RFP route with animated aircraft, T_mission vs. cruise_speed (left), phases, score and repository inputs (bottom).</figcaption></figure>
+
+<h3>5.1 Route (RFP Figure 2)</h3>
+<ul>
+  <li><b>Cruise</b> (green): racetrack, 320 m straights, R = 40 m, 80 m × 400 m, flown clockwise, 4 laps (<span class="mono">l_cruise_straight</span>, <span class="mono">r_cruise_turn</span>, <span class="mono">n_laps</span>).</li>
+  <li><b>Take-off and climb</b> (red): from the field west of the track to 70 m (<span class="mono">h_cruise</span>) with 2 m/s (<span class="mono">vz_climb</span>).</li>
+  <li><b>Transfer</b> (blue dashed) after 4 laps to the <b>recon pattern</b> (blue): serpentine, 350 m straights, R = 50 m, 450 m × 300 m, flown at 20 m/s (<span class="mono">v_recon</span>) until 70 % of the battery capacity is used.</li>
+  <li><b>Landing</b> (red dashed) back to the field.</li>
+</ul>
+
+<h3>5.2 Mission calculation (repository code)</h3>
+<p>For every request the server calls the phase functions of <span class="mono">performance/mission_phases.py</span>
+in the same order as <span class="mono">mission_sim.py</span>:</p>
+<pre>inputs : m = aircraft_mass, S = wing_area, CL_max, polar = CLCD_polar,
+         T_max = max_thrust, battery, power(T, v) = battery_power_over_thrust
+budget : Q_budget = 0.70 · Q_battery
+1. take-off : t_TO, d_TO, Q_TO = takeoff(m, S, CL_max, T_max, polar, battery, power)
+2. for each cruise_speed v_c in BASELINE_DESIGN["cruise_speed"]:
+     climb  : t_cl, Q_cl = climb(m, S, v_c, ...)        (70 m at 2 m/s → 35 s)
+     cruise : t_cr, Q_cr = cruise(m, S, v_c, ...)       (4 laps of 891 m)
+     Q_left = Q_budget − (Q_TO + Q_cl + Q_cr)
+     recon  : T_mission = recon(m, S, Q_left, ...)      (20 m/s until Q_left is used)
+3. score  : calc_score(T_mission, cost, v_stall, d_TO)</pre>
+
+<h3>5.3 Physics inside the phase functions (summary)</h3>
+<table>
+<tr><th>Phase</th><th>Model (as implemented by the Performance team)</th></tr>
+<tr><td>take-off</td><td>time-stepping ground roll, dt = 0.01 s: a = (T − D − μ(mg − L))/m, D = q·S·CD(CL_roll = 0.3), μ = 0.08 (grass);
+ends at v<sub>LO</sub> = 1.2·v<sub>stall</sub>; returns time, roll distance d_TO and charge</td></tr>
+<tr><td>climb</td><td>γ = asin(v<sub>z</sub>/v), T = D(n = cos γ) + mg·sin γ, t = 70 m / 2 m/s</td></tr>
+<tr><td>cruise / recon lap</td><td>2 straights at n = 1 plus 2 half circles at n = 1/cos φ, tan φ = v²/(gR); D = ½ρv²S·CD(CL), CL = 2nmg/(ρv²S)</td></tr>
+<tr><td>battery</td><td>P = battery_power_over_thrust(T, v); current from U = s(U<sub>0</sub> − R<sub>i</sub>I), P = U·I; limit checks for power, current and voltage</td></tr>
+<tr><td>score</td><td>f<sub>stall</sub> = 1/(1 + e<sup>6(v<sub>stall</sub> − 9.5)</sup>), f<sub>TO</sub> = 1/(1 + e<sup>d<sub>TO</sub> − 45</sup>), score = 200·T<sub>mission</sub>/cost · f<sub>TO</sub> · f<sub>stall</sub></td></tr>
+</table>
+<p>Stall speed: v<sub>stall</sub> = √(2mg / (ρ S CL<sub>max</sub>)), from lift = weight at CL<sub>max</sub>
+(<span class="mono">aerodynamics.stall_speed()</span>). The RFP requires every flight speed ≥ v<sub>stall</sub> + 3 m/s
+(<span class="mono">dv_stall_margin</span>) and whole-number speeds.</p>
+
+<h3>5.4 What the page shows</h3>
+<ul>
+  <li><b>Flight animation</b> along the route (starts with the button <i>Start flight</i>; time scale 1× – 60×), with clock, phase, speed, altitude and battery charge against the 70 % limit.</li>
+  <li><b>T_mission vs. cruise_speed</b> for all candidate speeds; click a bar to fly that speed. Speeds below v<sub>stall</sub> + 3 m/s are marked orange.</li>
+  <li><b>Phase table</b> (time, speed, charge), <b>score card</b> and the <b>repository inputs</b> used.</li>
+  <li><b>After 70 %</b> the aircraft finishes the current pattern lap, lands and rolls out. These three phases are
+  <b>display only</b> (estimated from the recon current); they are not part of T_mission or the score.</li>
+</ul>
+
+<h2>6. GitHub synchronisation</h2>
+<p><span class="mono">git_sync.py</span> runs every 15 s (or immediately with <b>Sync now</b>):</p>
+<ol>
+  <li><span class="mono">git fetch</span> (≈ 1 s, read-only).</li>
+  <li>If the local branch is behind: check that there are no uncommitted changes to tracked files and no unpushed commits.</li>
+  <li>If clean: <span class="mono">git pull --ff-only</span> and show a notification “Pulled n commit(s): author – message”.
+  Otherwise: only a warning; local work is never overwritten.</li>
+</ol>
+<p>The tool <b>never pushes</b> and never merges. It was tested by moving the local branch back by one commit; the tool pulled
+it again within 12 s and showed the notification.</p>
+
+<h2 class="pb">7. Software components</h2>
+<table>
+<tr><th>File</th><th>Language</th><th>Role</th></tr>
+<tr><td class="mono">app.py</td><td>Python (stdlib)</td><td>local web server (http.server, 127.0.0.1:8765), state, file watcher, Server-Sent Events, OpenSCAD launcher; refuses to start twice on the same port</td></tr>
+<tr><td class="mono">repo_bridge.py</td><td>Python</td><td>imports the repo in a fresh process, evaluates geometry functions, converts SI → OpenSCAD units (mm, deg, %)</td></tr>
+<tr><td class="mono">mission_bridge.py</td><td>Python</td><td>runs the mission phases for every cruise speed and the score; returns JSON</td></tr>
+<tr><td class="mono">git_sync.py</td><td>Python</td><td>fetch / fast-forward pull, status for the UI</td></tr>
+<tr><td class="mono">static/index.html</td><td>HTML, CSS, JavaScript + three.js</td><td>Geometry page: 3D model, sliders, metrics</td></tr>
+<tr><td class="mono">static/mission.html</td><td>HTML, CSS, JavaScript (SVG)</td><td>Mission page: route, animation, tables, chart</td></tr>
+<tr><td class="mono">app_live.scad</td><td>OpenSCAD</td><td>includes <span class="mono">../aircraft.scad</span> and overrides its parameters with <span class="mono">live_params.scad</span></td></tr>
+<tr><td class="mono">start_app.bat</td><td>Windows batch</td><td>starts the server and opens the browser</td></tr>
+</table>
+<p>Dependencies: Python 3 with numpy (already required by the repository), a web browser, internet access for the
+three.js library and fonts (CDN). No other packages are installed. The original OpenSCAD files and the team
+repository are not modified by the tool.</p>
+
+<h2>8. Units and conventions</h2>
+<ul>
+  <li>All values in SI (m, kg, s, N, W, A, V), as required in the repository. Angles are displayed in degrees; the repository stores washout in rad.</li>
+  <li>x positions: from the wing root leading edge / wing joiner, positive towards the tail (as in <span class="mono">initializations.py</span>).</li>
+  <li>OpenSCAD uses mm and degrees; the conversion is done in <span class="mono">repo_bridge.py</span>.</li>
+  <li>Code comments in English, names identical to the repository.</li>
+</ul>
+
+<h2>9. Limitations, assumptions and findings</h2>
+<h3>9.1 Limitations</h3>
+<ul>
+  <li>Results are only as good as the team functions. Several are placeholders today: mass 2.2 kg, CL<sub>max</sub> 1.2,
+  thrust 12 N, powertrain efficiency 0.55, parabolic polar CD = 0.030 + CL²/(π·0.8·AR), cost 500 EUR.</li>
+  <li><span class="mono">CG_position()</span>, <span class="mono">NP_position()</span> and the lift distributions are not implemented; the tool lists them.</li>
+  <li>The 3D model in the browser shows the outer shape only; tail sizes and ellipticity are OpenSCAD defaults.</li>
+  <li>Route drawing, the animation and the phases after 70 % are visualisation only.</li>
+</ul>
+<h3>9.2 Findings from using the tool</h3>
+<table>
+<tr><th>Finding</th><th>Status</th></tr>
+<tr><td>Different friction coefficients for take-off (0.08 in the mission code, 0.35 in the old <span class="mono">calc_d_to</span>)</td><td>resolved in the repository (d_TO now from the ground-roll simulation)</td></tr>
+<tr><td><span class="mono">mission_sim</span> chooses 11 m/s as best cruise speed, but v<sub>stall</sub> + 3 = 11.57 m/s; the rule is not checked in the code. Best RFP-valid speed: 12 m/s.</td><td>open – for the Performance team</td></tr>
+<tr><td>Recon lap modelled as an oval (≈ 1014 m, 2 turns); the RFP pattern is a serpentine (≈ 2128 m, 4 turns) – different share of turning flight</td><td>open – for the Performance team</td></tr>
+<tr><td>Repository <span class="mono">wing_area</span> (trapezoid, 0.400 m²) vs. elliptical OpenSCAD wing (0.426 m²)</td><td>open – needs a common planform definition</td></tr>
+<tr><td>Energy for the last lap and landing after the 70 % point is not in the budget</td><td>question – depends on the RFP interpretation</td></tr>
+</table>
+
+<h2>10. How to use / how to extend</h2>
+<ol>
+  <li>Double-click <span class="mono">start_app.bat</span>; the browser opens http://127.0.0.1:8765. Keep the console window open (it is the server).</li>
+  <li><b>Geometry:</b> move sliders to try variants; <b>Reset to repo</b> drops all manual values; <b>Copy design_variables</b> copies the current geometry as a dict for <span class="mono">baseline_design.py</span>; <b>Open in OpenSCAD</b> for the full model / STL.</li>
+  <li><b>Mission:</b> choose <span class="mono">cruise_speed</span> (or click a bar), press <b>Start flight</b>.</li>
+  <li><b>Extending:</b> a new design variable only has to be added to <span class="mono">BASELINE_DESIGN</span> and used in a team function – the tool picks up the result automatically. New displays are added in <span class="mono">repo_bridge.py</span> / <span class="mono">mission_bridge.py</span> (read the value) and in the HTML page (show it).</li>
+</ol>
+
+</body>
+</html>

@@ -95,6 +95,10 @@ v_torsion = 25.0  #   ... checked at this speed               [m/s]
 tail_area_ratio_max = 0.20  # "normal" tail: S_tail < 20 % S_wing       [-]
 tail_spar_span = 0.80  # tail spar cap runs to 80 % of tail span   [-]
 
+# --- feasibility limits (used in performance/helpers.py) ---
+U_cell_min = 3.3   # [V] minimum LiPo cell voltage under load
+CL_usable = 0.8    # [-] usable fraction of CL_max in climb/cruise/turns (team decision)
+
 # --- scoring (RFP section 5) ---
 k_mission = 200.0  # P_mission = 200 * T_mission[s] / cost_AC  [-]
 d_TO_ref = 45.0  # f_TO = 1/(1+e^(d_TO-45 m))                [m]
