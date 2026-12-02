@@ -1,0 +1,180 @@
+"""
+Live bridge: Design-Build-Fly repo (SI) -> OpenSCAD model (mm, deg).
+
+Watches the team repo .py files. On every change it re-evaluates the team
+functions in a fresh Python process and rewrites repo_params.scad.
+OpenSCAD (live.scad, "Automatic Reload and Preview" on) then redraws.
+
+Usage:
+    python repo_bridge.py                 # watch, default repo path
+    python repo_bridge.py --once          # write params once and exit
+    python repo_bridge.py --repo <path>   # other repo clone
+"""
+
+import argparse
+import json
+import math
+import os
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_REPO = os.path.normpath(os.path.join(HERE, "..", "..", "Design-Build-Fly"))
+OUT_FILE = os.path.join(HERE, "repo_params.scad")
+POLL_S = 0.5
+
+# Runs inside a fresh interpreter (no stale module cache). Prints JSON.
+# Shared by all bridges: import the team modules (package layout of the repo,
+# run from the repo root like main.py) and the baseline design_variables.
+LOAD_REPO = r"""
+import contextlib, io, json, math, os, sys
+repo = sys.argv[1]
+os.chdir(repo)
+sys.path.insert(0, repo)
+import numpy as np
+with contextlib.redirect_stdout(io.StringIO()):  # repo modules may print
+    import initializations as init
+    from analysis_and_optimization.baseline_design import BASELINE_DESIGN
+    from aerodynamics import aerodynamics
+    from structure import structures
+    from propulsion import propulsion
+
+def jsonable(v):
+    return v.tolist() if isinstance(v, np.ndarray) else v
+"""
+
+# Runs inside a fresh interpreter (no stale module cache). Prints JSON.
+EXTRACT_CODE = LOAD_REPO + r"""
+dv = dict(BASELINE_DESIGN)
+out = {"dv": {k: jsonable(v) for k, v in dv.items()}, "planform": None,
+       "x_CG": None, "x_NP": None, "errors": []}
+
+def safe(name, fn):
+    try:
+        return fn()
+    except Exception as e:  # team functions may still be NotImplemented
+        out["errors"].append(f"{name}: {type(e).__name__}: {e}")
+        return None
+
+out["planform"] = safe("wing_planform", lambda: aerodynamics.wing_planform(dv))
+out["x_CG"] = safe("CG_position", lambda: structures.CG_position(dv))
+out["x_NP"] = safe("NP_position", lambda: aerodynamics.NP_position(dv))
+out["wing_area"] = safe("wing_area", lambda: aerodynamics.wing_area(dv))
+out["keys"] = {"motors": list(init.motors), "propellers": list(init.propellers),
+               "batteries": list(init.batteries), "main_gears": list(init.main_gears),
+               "x_gear": list(init.x_gear_options)}
+print(json.dumps(out, default=float))
+"""
+
+
+def extract(repo):
+    """Evaluate the repo in a subprocess, return dict (or raise)."""
+    # -B: never write __pycache__ into the team repo
+    res = subprocess.run([sys.executable, "-B", "-c", EXTRACT_CODE, repo],
+                         capture_output=True, text=True, timeout=60)
+    if res.returncode != 0:
+        raise RuntimeError(res.stderr.strip().splitlines()[-1] if res.stderr else "unknown")
+    return json.loads(res.stdout)
+
+
+def naca_digits(naca):
+    """NACA 4-digit int (e.g. 2412) -> camber %, camber pos %, thickness %."""
+    s = f"{int(naca):04d}"
+    return int(s[0]), int(s[1]) * 10, int(s[2:])
+
+
+def to_scad(data):
+    """Map repo values (SI) to OpenSCAD variables (mm, deg, %, ids)."""
+    p, dv, keys = {}, data["dv"], data["keys"]
+    pf = data["planform"]
+    if pf:
+        p["wingspan"] = pf["wing_span"] * 1e3                 # m -> mm
+        p["wing_li"] = pf["wing_inner_chord"] * 1e3           # m -> mm
+        p["wing_taper_ratio"] = pf["wing_taper_ratio"]
+        p["wing_washout"] = math.degrees(pf["wing_washout"])  # rad -> deg
+        p["wing_spar_position"] = pf["wing_spar_pos"] * 100   # - -> %
+        c, cp, t = naca_digits(pf["wing_NACA"])
+        p["wing_airfoil_camber"], p["wing_airfoil_camber_pos"] = c, cp
+        p["wing_airfoil_thickness"] = t
+    # component ids follow the same order in initializations.py and the SCAD model
+    for dv_key, key_list, scad in (("motor", "motors", "motor_id"),
+                                   ("propeller", "propellers", "propeller_id"),
+                                   ("battery", "batteries", "battery_id"),
+                                   ("main_gear", "main_gears", "main_landing_gear_id")):
+        if dv.get(dv_key) in keys[key_list]:
+            p[scad] = keys[key_list].index(dv[dv_key])
+    for dv_key, scad in (("x_main_gear", "main_landing_gear_position"),
+                         ("x_nose_gear", "nose_landing_gear_position")):
+        if dv_key in dv:
+            p[scad] = dv[dv_key] * 1e3                        # m -> mm
+    # CG / NP: repo reference = wing root LE, SCAD arrows use the same
+    if data["x_CG"] is not None and data["x_NP"] is not None:
+        p["x_CG"], p["x_NP"], p["show_CG_and_NP"] = data["x_CG"] * 1e3, data["x_NP"] * 1e3, 1
+    return p
+
+
+def write_params(params, errors):
+    lines = ["// AUTO-GENERATED by repo_bridge.py - do not edit, edit the repo instead.",
+             f"// {time.strftime('%Y-%m-%d %H:%M:%S')}"]
+    lines += [f"// not available: {e}" for e in errors]
+    lines += [f"{k} = {v:.6g};" if isinstance(v, float) else f"{k} = {v};"
+              for k, v in params.items()]
+    text = "\n".join(lines) + "\n"
+    with open(OUT_FILE, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def snapshot(repo):
+    """mtimes of all .py files in the repo (cheap change detection)."""
+    snap = {}
+    for root, dirs, files in os.walk(repo):
+        dirs[:] = [d for d in dirs if d not in (".git", "__pycache__")]
+        for fn in files:
+            if fn.endswith(".py"):
+                path = os.path.join(root, fn)
+                try:
+                    snap[path] = os.path.getmtime(path)
+                except OSError:
+                    pass
+    return snap
+
+
+def update(repo, last_params):
+    try:
+        data = extract(repo)
+    except Exception as e:  # syntax error while a teammate is typing etc.
+        print(f"[{time.strftime('%H:%M:%S')}] repo error, keeping last geometry: {e}")
+        return last_params
+    params = to_scad(data)
+    if params != last_params:
+        write_params(params, data["errors"])
+        print(f"[{time.strftime('%H:%M:%S')}] updated: " +
+              ", ".join(f"{k}={v:.4g}" for k, v in params.items()))
+    return params
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--repo", default=DEFAULT_REPO)
+    ap.add_argument("--once", action="store_true")
+    args = ap.parse_args()
+    print(f"repo: {args.repo}\nout:  {OUT_FILE}")
+    params = update(args.repo, None)
+    if args.once:
+        return
+    snap = snapshot(args.repo)
+    print("watching for changes (Ctrl+C to stop) ...")
+    while True:
+        time.sleep(POLL_S)
+        new = snapshot(args.repo)
+        if new != snap:
+            snap = new
+            params = update(args.repo, params)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass
