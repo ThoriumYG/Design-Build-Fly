@@ -4,7 +4,8 @@ mission_sim.py
 Simulates the mission for a given configuration and returns T_mission.
 
 1. Takeoff
-2a. Set v_cruise = v_stall + 3 m/s
+2a. Take the next v_cruise from design_variables["cruise_speed"]; skip it if it
+    is below v_stall + 3 m/s (RFP: every flight speed >= v_stall + 3 m/s)
 2b. Climb + 4 cruise laps with v_cruise
 3. Mission -> Loop until 70% of capacity used
 4a. Store T_mission for current cruise speed.
@@ -12,7 +13,8 @@ Simulates the mission for a given configuration and returns T_mission.
 5. Pick best cruise speed for current config (= max T_mission).
 6. Return T_mission.
 
-Cruise speeds the aircraft cannot fly (CL, thrust or battery limits) are skipped.
+Cruise speeds below v_stall + init.dv_stall_margin, and cruise speeds the
+aircraft cannot fly (CL, thrust or battery limits), are skipped.
 If no cruise speed is feasible, T_mission = 0. If take-off fails, d_to = inf.
 """
 
@@ -38,6 +40,8 @@ def mission_sim(design_variables, verbose=False):
     T_max = propulsion.max_thrust(dv)
     battery = propulsion.battery(dv)
     v_cruise = dv["cruise_speed"]  # array of cruise speeds to try [m/s]
+    v_stall = aerodynamics.stall_speed(m, S, CL_max)
+    v_cruise_min = v_stall + init.dv_stall_margin  # RFP: v >= v_stall + 3 m/s
 
     def power(T, v):  # battery power [W] for thrust T at speed v
         return propulsion.battery_power_over_thrust(dv, T, v)
@@ -61,6 +65,13 @@ def mission_sim(design_variables, verbose=False):
     # Loop through all cruise speeds
     best = None  # (T_mission, v_cruise, phase results)
     for v_c in v_cruise:
+        if v_c < v_cruise_min:
+            if verbose:
+                print(
+                    f"v_cruise = {v_c} m/s not allowed: below v_stall + "
+                    f"{init.dv_stall_margin:g} m/s = {v_cruise_min:.1f} m/s"
+                )
+            continue
         try:
             t_cl, q_cl = phases.climb(
                 m, S, v_c, polar, battery, power, CL_max=CL_max, T_avail=thrust_available
