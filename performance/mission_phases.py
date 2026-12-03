@@ -66,6 +66,16 @@ def takeoff(
     return t, s, Q
 
 
+def max_speed(m, S, v, polar, battery, power, CL_max=None, T_avail=None):
+    """Steady level flight at speed v (RFP: the maximum speed must be at least
+    25 m/s). Thrust = drag must be available at v, and the battery must deliver
+    the power (current and voltage limits). Returns the required thrust [N]."""
+    thrust = helpers.drag_force(m, S, v, polar, init.rho, CL_max=CL_max)
+    helpers.check_thrust(thrust, v, T_avail)
+    helpers.battery_current(power(thrust, v), battery)
+    return thrust
+
+
 def climb(m, S, v, polar, battery, power, CL_max=None, T_avail=None):
     """Climb to 70 m with 2 m/s vertical speed: thrust = drag + weight * sin(angle)."""
     angle = math.asin(init.vz_climb / v)

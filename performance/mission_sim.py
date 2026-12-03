@@ -4,6 +4,7 @@ mission_sim.py
 Simulates the mission for a given configuration and returns T_mission.
 
 1. Takeoff
+1b. Max-speed check: level flight at max_velocity (>= 25 m/s, RFP) must be possible
 2a. Take the next v_cruise from design_variables["cruise_speed"]; skip it if it
     is below v_stall + 3 m/s (RFP: every flight speed >= v_stall + 3 m/s)
 2b. Climb + 4 cruise laps with v_cruise
@@ -15,7 +16,8 @@ Simulates the mission for a given configuration and returns T_mission.
 
 Cruise speeds below v_stall + init.dv_stall_margin, and cruise speeds the
 aircraft cannot fly (CL, thrust or battery limits), are skipped.
-If no cruise speed is feasible, T_mission = 0. If take-off fails, d_to = inf.
+If no cruise speed is feasible or the max-speed check fails, T_mission = 0.
+If take-off fails, d_to = inf.
 """
 
 import math
@@ -61,6 +63,19 @@ def mission_sim(design_variables, verbose=False):
         if verbose:
             print(f"take-off not possible: {err}")
         return 0.0, math.inf
+
+    # Max-speed check (RFP: maximum level-flight speed >= 25 m/s)
+    v_max = max(float(dv.get("max_velocity", init.v_max_min)), init.v_max_min)
+    try:
+        T_vmax = phases.max_speed(
+            m, S, v_max, polar, battery, power, CL_max=CL_max, T_avail=thrust_available
+        )
+    except InfeasibleError as err:
+        if verbose:
+            print(f"max speed {v_max:g} m/s not reachable: {err}")
+        return 0.0, d_to
+    if verbose:
+        print(f"max speed {v_max:g} m/s ok: thrust required {T_vmax:.1f} N")
 
     # Loop through all cruise speeds
     best = None  # (T_mission, v_cruise, phase results)
