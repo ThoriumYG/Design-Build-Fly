@@ -48,8 +48,10 @@ def calc_score(t_mission, cost, v_stall, d_to, verbose=False):
 
 # Test run with the placeholder values of the team files
 if __name__ == "__main__":
-    from analysis_and_optimization.baseline_design import BASELINE_DESIGN
+    from aerodynamics import aerodynamics
+    from analysis_and_optimization.baseline_design import AERO_SETTINGS, BASELINE_DESIGN
 
+    aerodynamics.configure(AERO_SETTINGS)
     T_mission, d_to = msim.mission_sim(BASELINE_DESIGN, verbose=True)
     cost = 500
     v_stall = 8

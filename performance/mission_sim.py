@@ -113,6 +113,7 @@ def mission_sim(design_variables, verbose=False):
 
 # Test run with the placeholder values of the team files
 if __name__ == "__main__":
-    from analysis_and_optimization.baseline_design import BASELINE_DESIGN
+    from analysis_and_optimization.baseline_design import AERO_SETTINGS, BASELINE_DESIGN
 
+    aerodynamics.configure(AERO_SETTINGS)
     mission_sim(BASELINE_DESIGN, verbose=True)

@@ -12,7 +12,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from aerodynamics import aerodynamics
-from analysis_and_optimization.baseline_design import BASELINE_DESIGN
+from analysis_and_optimization.baseline_design import AERO_SETTINGS, BASELINE_DESIGN
 from performance import mission_sim as msim
 from performance.score_calculation import calc_score
 from propulsion import propulsion
@@ -76,6 +76,7 @@ def plot_scores(spans, scores):
 
 
 def main():
+    aerodynamics.configure(AERO_SETTINGS)   # set up XFOIL and the aero settings once
     spans, scores = wingspan_analysis(verbose=True)
     plot_scores(spans, scores)
 
