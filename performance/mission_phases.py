@@ -61,7 +61,7 @@ def takeoff(
         s += v * dt
         t += dt
         if t > t_max or a <= 0 and v < v_lo:
-            raise ValueError("Insufficient thrust.")
+            raise InfeasibleError("Insufficient thrust for take-off.")
 
     return t, s, Q
 
