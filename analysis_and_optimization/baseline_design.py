@@ -37,7 +37,7 @@ import os
 
 import numpy as np
 
-from aerodynamics.aerodynamics import AeroSettings
+from aerodynamics.aerodynamics import AeroSettings, DragComponent
 
 BASELINE_DESIGN = {
     # --- flight ---
@@ -64,4 +64,12 @@ AERO_SETTINGS = AeroSettings(
     n_wing_panels=20,  # stations of the wing table (wing_creation.Wing)
     n_llt_panels=30,  # lifting-line panels
     n_re=6,  # XFOIL Reynolds numbers per flight speed
+    # Drag of everything except the wing (the wing polar only has wing drag).
+    # Given as a fixed drag area CD*A [m^2] divided by the wing area, so it does
+    # not scale with the wing in span sweeps.
+    cd0_components=(
+        # fuselage + tail + gear + motor etc. PLACEHOLDER: 0.006 m^2 gives a
+        # whole-aircraft CD0 of about 0.03 -> replace with a component buildup.
+        DragComponent("rest_of_aircraft", lambda dv, m: 0.006 / m.S),
+    ),
 )
