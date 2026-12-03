@@ -12,6 +12,7 @@ Output:
 
 import numpy as np
 
+import initializations as init
 from performance import mission_sim as msim
 from propulsion import propulsion
 from structure import structures
@@ -42,10 +43,12 @@ def aircraft_cost(design_variables):
 
 
 def calc_score(t_mission, cost, v_stall, d_to, verbose=False):
-    f_stall = 1 / (1 + np.exp(6 * (v_stall - 9.5)))
-    f_to = 1 / (1 + np.exp(d_to - 45))
+    """Fly-off score f_TO * f_stall * P_mission (RFP section 5, eq. 7-9).
+    t_mission [s], cost = cost_AC [EUR], v_stall [m/s], d_to [m]."""
+    f_stall = 1 / (1 + np.exp(init.k_stall * (v_stall - init.v_stall_ref)))
+    f_to = 1 / (1 + np.exp(d_to - init.d_TO_ref))
 
-    p_mission = 200 * t_mission / cost
+    p_mission = init.k_mission * t_mission / cost
     score = p_mission * f_to * f_stall
 
     if verbose:
@@ -56,13 +59,16 @@ def calc_score(t_mission, cost, v_stall, d_to, verbose=False):
     return score
 
 
-# Test run with the placeholder values of the team files
+# Test run of the baseline design with the current team functions
 if __name__ == "__main__":
     from aerodynamics import aerodynamics
     from analysis_and_optimization.baseline_design import AERO_SETTINGS, BASELINE_DESIGN
 
     aerodynamics.configure(AERO_SETTINGS)
-    T_mission, d_to = msim.mission_sim(BASELINE_DESIGN, verbose=True)
-    cost = aircraft_cost(BASELINE_DESIGN)
-    v_stall = 8
+    dv = BASELINE_DESIGN
+    T_mission, d_to = msim.mission_sim(dv, verbose=True)
+    cost = aircraft_cost(dv)
+    m = structures.aircraft_mass(dv)
+    v_stall = aerodynamics.stall_speed(m, aerodynamics.wing_area(dv), aerodynamics.CL_max(dv))
+    print(f"cost_AC = {cost:.2f} EUR, v_stall = {v_stall:.2f} m/s, d_to = {d_to:.1f} m")
     calc_score(T_mission, cost, v_stall, d_to, verbose=True)
