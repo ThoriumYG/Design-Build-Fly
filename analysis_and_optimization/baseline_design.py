@@ -34,6 +34,8 @@ Units: always SI (m, kg, s, N, W, V, A, rad), costs in EUR.
 """
 
 import os
+import sys
+from pathlib import Path
 
 import numpy as np
 
@@ -59,8 +61,22 @@ BASELINE_DESIGN = {
     "propeller": "APC_9x6",  # key of init.propellers (text)
 }
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+BUNDLED_XFOIL = REPO_ROOT / "tools" / "xfoil" / "windows" / "xfoil.exe"
+
+
+def xfoil_path():
+    """XFOIL executable: XFOIL_PATH if set, else the copy in tools/xfoil on
+    Windows, else `xfoil` on the PATH (macOS/Linux). See README.md."""
+    if os.environ.get("XFOIL_PATH"):
+        return os.environ["XFOIL_PATH"]
+    if sys.platform == "win32":
+        return str(BUNDLED_XFOIL)
+    return "xfoil"
+
+
 AERO_SETTINGS = AeroSettings(
-    xfoil_path=os.environ.get("XFOIL_PATH", r"C:\xfoil\xfoil.exe"),  # XFOIL executable
+    xfoil_path=xfoil_path(),  # XFOIL executable (see xfoil_path above)
     n_wing_panels=20,  # stations of the wing table (wing_creation.Wing)
     n_llt_panels=30,  # lifting-line panels
     n_re=6,  # XFOIL Reynolds numbers per flight speed

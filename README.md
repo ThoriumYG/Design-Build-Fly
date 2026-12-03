@@ -18,10 +18,26 @@
 	- `python -m performance.mission_sim`
 	- `python -m aerodynamics.aero_coefficients`
 	- `python -m aerodynamics.aerodynamics` (aerodynamic report of the baseline design)
-- The aerodynamics needs XFOIL. Set the `XFOIL_PATH` environment variable to the executable
-  (default `C:\xfoil\xfoil.exe`, see `AERO_SETTINGS` in `analysis_and_optimization/baseline_design.py`).
+- The aerodynamics needs XFOIL, see [XFOIL](#xfoil) below.
 - Running a file from inside its folder (e.g. `cd aerodynamics && python aero_coefficients.py`)
   does not work, because imports are relative to the repository root.
+
+### XFOIL
+
+The aerodynamics runs XFOIL 6.99 to get the airfoil polars. The executable is chosen in
+`xfoil_path()` in `analysis_and_optimization/baseline_design.py`:
+
+1. If the environment variable `XFOIL_PATH` is set, that executable is used.
+2. Otherwise, on Windows, the copy in the repo is used: `tools/xfoil/windows/xfoil.exe`.
+   Nothing to install.
+3. On macOS / Linux there is no copy in the repo: `xfoil` from the PATH is used. Build or install
+   XFOIL and put it on the PATH, or set `XFOIL_PATH`, e.g.
+	- macOS/Linux (bash/zsh): `export XFOIL_PATH=/path/to/xfoil` (add it to `~/.zshrc` to keep it)
+	- Windows (PowerShell, only to use another copy): `setx XFOIL_PATH "C:\path\to\xfoil.exe"`
+	  and restart the terminal / VS Code.
+
+Computed polars are cached in `aerodynamics/polar_cache/` (not committed). Delete that folder
+after changing the XFOIL version or settings.
 
 ### Lowercase folder names (Windows / macOS users)
 
