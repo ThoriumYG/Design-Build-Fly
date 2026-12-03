@@ -73,7 +73,7 @@ def propulsion_weight(design_variables):
 def total_component_cost(design_variables):
     """Price of all BOUGHT components (fixed RFP parts + motor, propeller,
     battery, gear, CFRP rods ...)  [EUR]. Printing cost NOT included
-    (score_calculation adds it from structures.printing_time()).
+    (score_calculation.aircraft_cost adds structures.printing_cost()).
     Status: PLACEHOLDER (500 EUR). Later: sum of the component costs."""
     total_component_cost_placeholder = 500.0  # [EUR], first rough estimate
     return total_component_cost_placeholder

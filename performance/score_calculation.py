@@ -13,6 +13,8 @@ Output:
 import numpy as np
 
 from performance import mission_sim as msim
+from propulsion import propulsion
+from structure import structures
 
 """
 def calc_d_to(m, cl_max, wing_area, max_thrust, cd_0, AR):
@@ -29,6 +31,14 @@ def calc_d_to(m, cl_max, wing_area, max_thrust, cd_0, AR):
     print(f"d_to = {d_to:.3f} m")
     return d_to
 """
+
+
+def aircraft_cost(design_variables):
+    """Total aircraft cost cost_AC [EUR] (RFP p. 8, eq. 6):
+    printing cost + printing penalty cost (Structures) + component costs (Propulsion)."""
+    return structures.printing_cost(design_variables) + propulsion.total_component_cost(
+        design_variables
+    )
 
 
 def calc_score(t_mission, cost, v_stall, d_to, verbose=False):
@@ -53,6 +63,6 @@ if __name__ == "__main__":
 
     aerodynamics.configure(AERO_SETTINGS)
     T_mission, d_to = msim.mission_sim(BASELINE_DESIGN, verbose=True)
-    cost = 500
+    cost = aircraft_cost(BASELINE_DESIGN)
     v_stall = 8
     calc_score(T_mission, cost, v_stall, d_to, verbose=True)

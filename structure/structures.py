@@ -23,12 +23,15 @@ WHAT WE GIVE TO OTHER TEAMS (Part A)
 ------------------------------------
   aircraft_mass   -> Performance, Aerodynamics
   CG_position     -> Aerodynamics (static margin)
-  printing_time   -> Performance (cost + penalty)
+  printing_time   -> Performance
+  printing_cost   -> Performance (score: cost_AC = printing + penalty + components)
 
 Load case rules (RFP): n_z = 6, safety factor 1.5 (2.0 for printed parts in
 bending without CFRP), torsion at tip <= 4 deg at 25 m/s.
 Units: SI (m, kg, s, N, Pa, rad).
 """
+
+import math
 
 import numpy as np
 
@@ -58,6 +61,18 @@ def printing_time(design_variables):
     Used by: Performance (10 EUR/h + penalty above 30 h).
     Status: PLACEHOLDER (25 h). Later: print_time_from_volume(total volume)."""
     return 25.0 * 3600.0
+
+
+def printing_cost(design_variables):
+    """Printing cost + printing penalty cost [EUR] (RFP p. 8, eq. 4 and 5):
+        cost_printing = T_print * 10 EUR/h
+        cost_penalty  = e^(0.4 * (T_print - 30 h))  [EUR]
+    Used by: Performance (cost_AC in the score, together with
+    propulsion.total_component_cost)."""
+    T_print = printing_time(design_variables)  # [s]
+    cost_printing = init.print_cost_rate * T_print
+    cost_penalty = math.exp(init.k_print_penalty * (T_print - init.T_print_free))
+    return cost_printing + cost_penalty
 
 
 # ============================================================================

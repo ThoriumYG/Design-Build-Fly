@@ -17,8 +17,7 @@ import numpy as np
 from aerodynamics import aerodynamics
 from analysis_and_optimization.baseline_design import AERO_SETTINGS, BASELINE_DESIGN
 from performance import mission_sim as msim
-from performance.score_calculation import calc_score
-from propulsion import propulsion
+from performance.score_calculation import aircraft_cost, calc_score
 from structure import structures
 
 
@@ -58,7 +57,7 @@ def taper_ellipticity_analysis(
             S = aerodynamics.wing_area(dv)
             v_stall = aerodynamics.stall_speed(m, S, aerodynamics.CL_max(dv))
 
-            cost = propulsion.total_component_cost(dv)
+            cost = aircraft_cost(dv)
             score = calc_score(t_mission, cost, v_stall, d_to)
 
             for key, value in zip(res, (score, t_mission, d_to, v_stall, S)):
