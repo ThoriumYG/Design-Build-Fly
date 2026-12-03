@@ -36,9 +36,13 @@ def calc_d_to(m, cl_max, wing_area, max_thrust, cd_0, AR):
 
 def aircraft_cost(design_variables):
     """Total aircraft cost cost_AC [EUR] (RFP p. 8, eq. 6):
-    printing cost + printing penalty cost (Structures) + component costs (Propulsion)."""
-    return structures.printing_cost(design_variables) + propulsion.total_component_cost(
-        design_variables
+    printing cost + printing penalty cost (Structures)
+    + component costs: bought parts (Propulsion) + CFRP spar caps (Structures)."""
+    dv = design_variables
+    return (
+        structures.printing_cost(dv)
+        + propulsion.total_component_cost(dv)
+        + structures.spar_cap_cost(dv)
     )
 
 

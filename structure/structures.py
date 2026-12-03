@@ -25,6 +25,7 @@ WHAT WE GIVE TO OTHER TEAMS (Part A)
   CG_position     -> Aerodynamics (static margin)
   printing_time   -> Performance
   printing_cost   -> Performance (score: cost_AC = printing + penalty + components)
+  spar_cap_cost   -> Performance (score: CFRP rods, part of the component costs)
 
 Load case rules (RFP): n_z = 6, safety factor 1.5 (2.0 for printed parts in
 bending without CFRP), torsion at tip <= 4 deg at 25 m/s.
@@ -73,6 +74,21 @@ def printing_cost(design_variables):
     cost_printing = init.print_cost_rate * T_print
     cost_penalty = math.exp(init.k_print_penalty * (T_print - init.T_print_free))
     return cost_printing + cost_penalty
+
+
+def spar_cap_length(design_variables):
+    """Total length of all CFRP spar cap rods (wing + tail) [m].
+    Status: PLACEHOLDER = 2 * wing span (one upper and one lower cap over the
+    full wing span, no tail cap). Later: from the spar sizing (number of rods
+    per cap from the bending moment, max. 1 m per rod, tail cap to 80 % of the
+    tail span, RFP p. 7-8)."""
+    return 2.0 * design_variables["wing_span"]
+
+
+def spar_cap_cost(design_variables):
+    """Cost of the CFRP spar cap rods [EUR] = length * 2 EUR/m (RFP table 2).
+    Used by: Performance (cost_AC, together with propulsion.total_component_cost)."""
+    return init.cost_per_l_CFRP * spar_cap_length(design_variables)
 
 
 # ============================================================================

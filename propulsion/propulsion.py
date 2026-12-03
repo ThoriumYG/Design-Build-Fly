@@ -26,6 +26,8 @@ WHAT WE GIVE TO OTHER TEAMS (Part A)
   max_thrust, battery_power_over_thrust, battery   -> Performance
   propulsion_weight                                -> Structures
   total_component_cost                             -> Performance (score)
+  (bought parts except the spar caps, which Structures prices, see
+  structures.spar_cap_cost)
 
 Components may only be chosen from the RFP tables (init.propellers,
 init.motors, init.batteries). Units: SI (N, m/s, W, V, A, rad/s).
@@ -71,12 +73,29 @@ def propulsion_weight(design_variables):
 
 
 def total_component_cost(design_variables):
-    """Price of all BOUGHT components (fixed RFP parts + motor, propeller,
-    battery, gear, CFRP rods ...)  [EUR]. Printing cost NOT included
-    (score_calculation.aircraft_cost adds structures.printing_cost()).
-    Status: PLACEHOLDER (500 EUR). Later: sum of the component costs."""
-    total_component_cost_placeholder = 500.0  # [EUR], first rough estimate
-    return total_component_cost_placeholder
+    """Price of the bought components [EUR] (RFP tables 1 and 2):
+    fixed RFP parts (incl. ESC) + motor + propeller + battery + landing gear
+    (main gear, adaptors, wheels, nose gear wire).
+    NOT included (score_calculation.aircraft_cost adds them):
+      printing cost + penalty  -> structures.printing_cost()
+      CFRP spar caps           -> structures.spar_cap_cost()"""
+    dv = design_variables
+    cost = sum(part[2] for part in init.fixed_components.values())
+    cost += init.motors[dv.get("motor", "A30-22S")][1]
+    cost += init.propellers[dv.get("propeller", "APC_9x6")][3]
+    cost += battery(dv)[4]
+    cost += landing_gear_cost(dv)
+    return cost
+
+
+def landing_gear_cost(design_variables):
+    """Main gear + main and nose gear adaptor + wheels + nose gear wire [EUR]."""
+    dv = design_variables
+    cost = init.main_gears[dv.get("main_gear", "190x95")][3]
+    cost += init.main_gear_adaptor[1] + init.nose_gear_adaptor[1]
+    cost += dv.get("n_wheels", 3) * init.wheel[1]
+    cost += dv.get("nose_gear_length", 0.15) * init.cost_per_l_nose_gear
+    return cost
 
 
 # ============================================================================
