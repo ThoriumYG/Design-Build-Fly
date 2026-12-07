@@ -3,13 +3,23 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import replace
+import json
+from dataclasses import asdict, replace
 from itertools import cycle
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
+import initializations as init
+from aerodynamics.aerodynamics import WING_KEYS, wing_kwargs
 from aerodynamics.aircraft_analysis import AircraftEvaluation, evaluate_aircraft
+from aerodynamics.tail_sizing_analysis import (
+    SENSITIVITIES,
+    TailAssumptionSource,
+    TailStudySettings,
+    evaluate_tail_study,
+)
 from analysis_and_optimization.baseline_design import AERO_SETTINGS, BASELINE_DESIGN
 
 
@@ -34,6 +44,42 @@ CONFIGURATIONS = {
 # Set an absolute executable path here or leave None to use AERO_SETTINGS.
 # The command-line --xfoil option takes precedence.
 XFOIL_EXECUTABLE = None
+
+
+# Optional preliminary V-tail study. Enable here or pass --tail-study.
+# Set the sizing speed to one of the configuration's velocities_mps.
+# Percent MAC positions are measured from the named analytical datum.
+TAIL_STUDY_ENABLED = False
+TAIL_STUDY_SETTINGS = TailStudySettings(
+    datum="analytical wing MAC leading edge",
+    sizing_velocity_mps=init.v_recon,
+    cg_percent_mac=25.0,
+    wing_ac_percent_mac=25.0,
+    tail_arm_m=0.72,  # Wing AC to tail AC [m], provisional.
+    tail_dihedral_deg=44.0,  # From horizontal, provisional screenshot setting.
+    tail_normal_force_slope_per_rad=4.0,
+    tail_dynamic_pressure_ratio=0.90,
+    wing_cm_ac=-0.05,  # Assumed about wing AC. Independent of LLT section moments.
+    minimum_static_margin=init.SM_min,
+    # Exploratory ranges with one varied input at a time.
+    cg_percent_mac_range=(20.0, 30.0),
+    tail_arm_m_range=(0.60, 0.85),
+    tail_dihedral_deg_range=(20.0, 55.0),
+    tail_normal_force_slope_per_rad_range=(3.0, 5.0),
+    sensitivity_points=9,
+)
+# Use the same field names as above, keyed by configuration name.
+# A provenance entry can identify the source of a nominal value or range.
+TAIL_STUDY_OVERRIDES = {
+    # "shorter-wing": {
+    #     "cg_percent_mac": 27.0,
+    #     "provenance_overrides": {
+    #         "cg_percent_mac": TailAssumptionSource(
+    #             "CG-study-01", "Team mass study", "Loaded aircraft estimate",
+    #         ),
+    #     },
+    # },
+}
 
 
 STALL_METHODS = {
@@ -304,21 +350,191 @@ def plot_comparison(studies: dict[str, AircraftEvaluation]):
     return figures
 
 
+def report_tail_studies(studies):
+    """Print nominal results and each sensitivity's separate governing cases."""
+    print("\nPreliminary V-tail sizing with fixed wing incidence")
+    print("Directional stability, trim-force capability and overall tail area are unevaluated.")
+    print("Wing lift checks use sampled bounds only. Achievable trim remains unevaluated.")
+    force_rows, area_rows = [], []
+    for name, study in studies.items():
+        print(f"\n  {name} at {study.settings.sizing_velocity_mps:g} m/s")
+        fit = study.fit
+        if fit is not None:
+            interval = fit.actual_interval_deg
+            coverage = f"{interval[0]:g} to {interval[1]:g} deg" if interval else "unavailable"
+            print(f"    LLT lift curve: {fit.sample_count} samples, {coverage}, "
+                  f"slope {_number(fit.slope_per_rad)} /rad, R^2 {_number(fit.r_squared)}")
+        if study.issue:
+            print(f"    Sizing unavailable. {study.issue}")
+            print(f"    Wing lift: {study.nominal_wing_lift.status.replace('_', ' ')}")
+            continue
+
+        nominal = study.nominal
+        force, area, equivalent = nominal.force, nominal.longitudinal, nominal.equivalent
+        settings = study.settings
+        print(f"    Nominal CG {settings.cg_percent_mac:g}% MAC, "
+              f"AC-to-AC arm {settings.tail_arm_m:g} m, "
+              f"dihedral {settings.tail_dihedral_deg:g} deg, "
+              f"downwash gradient {nominal.case.downwash_gradient:.4f}")
+        force_rows.append({
+            "Configuration": name,
+            "Tail force [N]": _number(force.vertical_tail_force_n if force else None),
+            "Wing lift [N]": _number(force.required_wing_lift_n if force else None),
+            "Tail moment about CG [N m]": _number(
+                force.tail_pitching_moment_about_cg_nm if force else None,
+            ),
+            "Required wing CL": _number(study.nominal_wing_lift.required_cl),
+            "Wing lift status": study.nominal_wing_lift.status.replace("_", " "),
+        })
+        area_rows.append({
+            "Configuration": name,
+            "Physical min [m^2]": _number(area.minimum_area_m2 if area else None),
+            "S_h [m^2]": _number(equivalent.horizontal_area_m2 if equivalent else None),
+            "S_v [m^2]": _number(equivalent.vertical_area_m2 if equivalent else None),
+            "S_t/S_w": _number(equivalent.tail_to_wing_area_ratio if equivalent else None),
+            "V_h": _number(equivalent.horizontal_volume_coefficient if equivalent else None),
+            "V_v": _number(equivalent.vertical_volume_coefficient if equivalent else None),
+            "Achieved SM": _number(area.achieved_static_margin if area else None),
+            "Status": nominal.status,
+        })
+        if study.sampled_wing_cl_range is not None:
+            cl_min, cl_max = study.sampled_wing_cl_range
+            print(f"    Valid sampled wing CL range {cl_min:.4f} to {cl_max:.4f}")
+        lift_rows = []
+        for parameter, label in SENSITIVITIES:
+            sensitivity = study.sensitivities[parameter]
+            env = sensitivity.envelope
+            area_range = env.calculated_longitudinal_area_range_m2
+            print(f"    {label} varied alone")
+            print(f"      Signed force range {_number(env.minimum_signed_tail_force_n)} to "
+                  f"{_number(env.maximum_signed_tail_force_n)} N")
+            if env.maximum_absolute_force_case:
+                print(f"      Largest |force| {env.maximum_absolute_tail_force_n:.4f} N at "
+                      f"{env.maximum_absolute_force_case.case.name}")
+            if area_range:
+                print(f"      Calculated minimum areas {area_range[0]:.5f} to {area_range[1]:.5f} "
+                      f"m^2, largest at {env.largest_longitudinal_area_case.case.name}")
+            else:
+                print("      Longitudinal minimum area unavailable")
+            for failed in env.cases_with_issues:
+                print(f"      {failed.case.name} ({failed.status}) - {' '.join(failed.issues)}")
+            for case_name, lift in sensitivity.wing_lift_checks.items():
+                if case_name != nominal.case.name:
+                    lift_rows.append({
+                        "Case": case_name,
+                        "Required wing CL": _number(lift.required_cl),
+                        "Wing lift status": lift.status.replace("_", " "),
+                    })
+        if lift_rows:
+            print("\n    Sensitivity case wing lift checks")
+            print(pd.DataFrame(lift_rows).to_string(index=False))
+    if force_rows:
+        print("\n  Nominal force equilibrium")
+        print(pd.DataFrame(force_rows).to_string(index=False))
+        print("\n  Nominal longitudinal sizing and equivalent tail quantities")
+        print(pd.DataFrame(area_rows).to_string(index=False))
+
+
+def plot_tail_comparison(studies):
+    """Compare the available one-parameter studies using the wing plot colors."""
+    import matplotlib.pyplot as plt
+    from matplotlib.lines import Line2D
+
+    fig, grid = plt.subplots(2, 3, figsize=(14, 8), layout="constrained")
+    colors = dict(zip(studies, cycle(plt.rcParams["axes.prop_cycle"].by_key()["color"])))
+    handles = [
+        Line2D([], [], color=colors[name], label=f"{name} ({s.settings.sizing_velocity_mps:g} m/s)")
+        for name, s in studies.items() if s.sensitivities
+    ]
+    handles.append(Line2D([], [], color="0.35", marker="*", linestyle="none", label="Nominal"))
+    panels = [(parameter, label, False) for parameter, label in SENSITIVITIES]
+    panels.extend((parameter, label, True) for parameter, label in SENSITIVITIES[:2])
+    for ax, (parameter, label, force_plot) in zip(grid.flat, panels):
+        y_label = "Signed vertical tail force [N]" if force_plot else "Longitudinal minimum [m²]"
+        _label(ax, label, y_label)
+        for index, (name, study) in enumerate(studies.items()):
+            if parameter not in study.sensitivities:
+                continue
+            series = study.sensitivities[parameter]
+            values = []
+            for case in series.envelope.cases:
+                if force_plot:
+                    value = case.force.vertical_tail_force_n if case.force else None
+                else:
+                    value = case.longitudinal.minimum_area_m2 if case.longitudinal else None
+                values.append(value)
+            x = series.sample_values
+            y = [float("nan") if value is None else value for value in values]
+            lo, hi = getattr(study.settings, f"{parameter}_range")
+            ax.plot(x, [value if lo <= sample <= hi else float("nan")
+                        for sample, value in zip(x, y)], ".-", color=colors[name])
+            nominal_x = getattr(study.settings, parameter)
+            ax.plot(nominal_x, y[x.index(nominal_x)], "*", ms=12, color=colors[name])
+            _mark_unavailable(ax, [sample for sample, value in zip(x, values) if value is None],
+                              colors[name], _marker_height(index, len(studies)))
+    unavailable = [name for name, study in studies.items() if study.issue]
+    subtitle = "x at bottom = unavailable requirement"
+    if unavailable:
+        subtitle += f" | Sizing unavailable for {', '.join(unavailable)}"
+    fig.suptitle(f"Preliminary V-tail sensitivities | one input varied at a time\n{subtitle}")
+    grid[0, 0].legend(handles=handles, fontsize="small")
+    return fig
+
+
+def _export_tail_studies(destination, tail_studies, settings):
+    configurations = {}
+    for name, study in tail_studies.items():
+        wing_args = wing_kwargs(CONFIGURATIONS[name]["design_variables"])
+        configurations[name] = {
+            **asdict(study),
+            "wing_design_variables": {key: wing_args[arg] for key, arg in WING_KEYS.items()},
+        }
+    payload = {
+        "model_id": "dbf.preliminary_v_tail.longitudinal.v1",
+        "schema_version": 2,
+        "aerodynamic_solver_settings": {
+            "xfoil_path": str(settings.xfoil_path),
+            "xfoil_workers": settings.xfoil_workers,
+            "cache_dir": str(settings.cache_dir) if settings.cache_dir is not None else None,
+            "xfoil": asdict(settings.xfoil),
+            "n_wing_panels": settings.n_wing_panels,
+            "n_llt_panels": settings.n_llt_panels,
+            "n_re": settings.n_re,
+            "re_floor": settings.re_floor,
+            "alphas_deg": settings.alphas_deg,
+        },
+        "configurations": configurations,
+    }
+
+    def json_value(value):
+        if isinstance(value, np.generic):
+            return value.item()
+        raise TypeError(f"Unsupported JSON value: {type(value).__name__}")
+
+    destination.write_text(
+        json.dumps(payload, indent=2, allow_nan=False, default=json_value) + "\n",
+        encoding="utf-8",
+    )
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", nargs="+", choices=CONFIGURATIONS, metavar="NAME",
                         help=f"evaluate selected configurations ({', '.join(CONFIGURATIONS)})")
     parser.add_argument("--xfoil", metavar="PATH", help="override the XFOIL executable path")
     parser.add_argument("--no-plot", action="store_true", help="skip opening plot windows")
-    parser.add_argument("--save-plots", type=Path, metavar="DIRECTORY", help="save figures as PNGs")
+    parser.add_argument("--tail-study", action=argparse.BooleanOptionalAction,
+                        default=TAIL_STUDY_ENABLED, help="run preliminary V-tail sizing")
+    parser.add_argument("--save-plots", type=Path, metavar="DIRECTORY",
+                        help="save PNGs and tail study JSON when sizing is enabled")
     args = parser.parse_args(argv)
     xfoil = args.xfoil or XFOIL_EXECUTABLE or AERO_SETTINGS.xfoil_path
     settings = replace(AERO_SETTINGS, xfoil_path=xfoil)
 
     print(f"XFOIL executable: {xfoil}")
     print("Preliminary untrimmed main-wing aerodynamics. Estimated aircraft drag adds only "
-          "the assumed non-wing drag area. Tailplane aerodynamics, stability, trim, and "
-          "propulsion efficiency are outside the study. Sampled peaks do not verify stall.")
+          "the assumed non-wing drag area. Wing results exclude tail forces, trim and "
+          "propulsion efficiency. Sampled peaks do not verify stall.")
     studies = {}
     names = args.config or CONFIGURATIONS
     for name in dict.fromkeys(names):
@@ -330,15 +546,37 @@ def main(argv=None):
             parser.error(f"{name}: {exc}")
         report(name, studies[name])
 
+    tail_studies = {}
+    if args.tail_study:
+        for name, aircraft in studies.items():
+            try:
+                overrides = dict(TAIL_STUDY_OVERRIDES.get(name, {}))
+                sources: dict[str, TailAssumptionSource] = {
+                    **TAIL_STUDY_SETTINGS.provenance_overrides,
+                    **overrides.pop("provenance_overrides", {}),
+                }
+                tail_settings = replace(TAIL_STUDY_SETTINGS, provenance_overrides=sources,
+                                        **overrides)
+                tail_studies[name] = evaluate_tail_study(name, aircraft, tail_settings)
+            except (TypeError, ValueError) as exc:
+                parser.error(f"{name} tail study: {exc}")
+        report_tail_studies(tail_studies)
+
     if args.save_plots or not args.no_plot:
         import matplotlib.pyplot as plt
 
         figures = plot_comparison(studies)
+        if any(study.sensitivities for study in tail_studies.values()):
+            figures["tail_sensitivities"] = plot_tail_comparison(tail_studies)
         if args.save_plots:
             try:
                 args.save_plots.mkdir(parents=True, exist_ok=True)
                 for filename, figure in figures.items():
                     figure.savefig(args.save_plots / f"{filename}.png", dpi=150)
+                if tail_studies:
+                    destination = args.save_plots / "tail_sizing_cases.json"
+                    _export_tail_studies(destination, tail_studies, settings)
+                    print(f"Saved tail sizing cases to {destination}")
             except OSError as exc:
                 parser.error(f"Could not save figures: {exc}")
             print(f"Saved {len(figures)} figures to {args.save_plots}")
