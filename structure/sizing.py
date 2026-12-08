@@ -1,126 +1,62 @@
 # sizing.py
-# Step 5: spar caps made of 1.0 mm CFRP rods
-# Step 6: printed spar web (fixed thickness 2*t_shell, only checked)
-# Everything here is for ONE panel. Rod lengths are for ONE cap.
+# Step 5: spar caps made of 1 mm CFRP rods
+# Step 6: spar web (2 walls of PETG, fixed thickness, only checked)
 
 import math
-from dataclasses import dataclass
 
 import numpy as np
 
 import initializations as init
 
 
-def margin_of_safety(capacity, load):
-    # MS = capacity/load - 1 at every station
-    # where there is no load (or no rod) we write NaN ("not a number")
-    MS = np.zeros(len(load))
-    for i in range(len(load)):
-        if load[i] > 0 and capacity[i] > 0:
-            MS[i] = capacity[i] / load[i] - 1
-        else:
-            MS[i] = np.nan
-    return MS
+def safety_margin(capacity, load):
+    """MS = capacity/load - 1 at every station (NaN where there is no load)."""
+    margin = np.full(len(load), np.nan)
+    loaded = load > 0
+    margin[loaded] = capacity[loaded] / load[loaded] - 1
+    return margin
 
 
-@dataclass
-class Spar_Cap_Result:
-    N_req: np.ndarray  # rods needed per cap [-]
-    N: np.ndarray  # rods used per cap [-]
-    MS: np.ndarray  # margin of safety [-]
-    rod_lengths: list  # length of every rod in one cap, rod 1 first [m]
-    warnings: list
+def smallest_margin(margin):
+    """Smallest margin of safety, stations without load (NaN) skipped."""
+    values = margin[~np.isnan(margin)]
+    return values.min() if len(values) else math.inf
 
 
-@dataclass
-class Spar_Web_Result:
-    t_web: float  # web thickness [m]
-    tau: np.ndarray  # shear stress [Pa]
-    MS: np.ndarray  # margin of safety [-]
-    volume: float  # web volume [m^3]
+class SparCaps:
+    """Rods per cap along one panel, and the length of every rod in ONE cap."""
+
+    def __init__(self, panel, loads, rod_strength, rod_extension):
+        rod_area = math.pi / 4 * init.d_CFRP_rod**2
+        moment_per_rod = rod_area * rod_strength * panel.spar_height  # M_rod = A*sigma*h
+        moment = np.abs(loads.bending_moment)
+
+        self.rods_needed = moment / moment_per_rod
+        rods = np.maximum(np.ceil(self.rods_needed - 1e-9), 1)  # round up, at least 1 rod
+        self.rods = np.maximum.accumulate(rods[::-1])[::-1].astype(int)  # never more toward the tip
+        self.margin = safety_margin(self.rods * moment_per_rod, moment)
+
+        # rod 1 goes to the tip, rod k ends where rods_needed = k-1 (plus the extension)
+        self.rod_lengths = [panel.length]
+        for k in range(2, self.rods[0] + 1):
+            end = position_where(panel.eta, self.rods_needed, k - 1) + rod_extension
+            self.rod_lengths.append(min(end, panel.length))
 
 
-class Spar_Cap_Sizer:
-
-    def __init__(self, sigma_c, l_extension):
-        self.sigma_c = sigma_c
-        self.l_extension = l_extension
-        self.A_rod = math.pi / 4 * init.d_CFRP_rod**2  # area of one rod [m^2]
-
-    def size(self, panel, loads):
-        n = panel.n_stations
-        M_b = np.zeros(n)
-        M_rod = np.zeros(n)
-        N_req = np.zeros(n)
-        N = np.zeros(n, dtype=int)
-        capacity = np.zeros(n)
-
-        for i in range(n):
-            M_b[i] = abs(loads.M_b[i])
-            M_rod[i] = self.A_rod * self.sigma_c * panel.h[i]  # M_rod = A_rod*sigma_c*h
-            N_req[i] = M_b[i] / M_rod[i]  # N_req = M_b/M_rod
-            N[i] = math.ceil(N_req[i] - 1e-9)  # round up
-            if N[i] < 1:
-                N[i] = 1  # at least 1 rod goes to the tip
-
-        # never more rods toward the tip: go from the tip to the root
-        for i in range(n - 2, -1, -1):
-            if N[i] < N[i + 1]:
-                N[i] = N[i + 1]
-
-        for i in range(n):
-            capacity[i] = N[i] * M_rod[i]
-        MS = margin_of_safety(capacity, M_b)
-
-        # rod 1 goes to the tip, rod k ends where N_req = k-1 (plus the extension)
-        rod_lengths = [panel.s_p]
-        for k in range(2, N[0] + 1):
-            end = self.position_where(panel.eta, N_req, k - 1) + self.l_extension
-            if end > panel.s_p:
-                end = panel.s_p
-            rod_lengths.append(end)
-
-        # RFP: no rod may be longer than l_spar_cap_max
-        warnings = []
-        for k in range(len(rod_lengths)):
-            if rod_lengths[k] > init.l_spar_cap_max:
-                warnings.append(panel.name + ": rod " + str(k + 1) + " is longer than l_spar_cap_max")
-
-        return Spar_Cap_Result(N_req, N, MS, rod_lengths, warnings)
-
-    def position_where(self, eta, N_req, level):
-        # find the station (from the tip) where N_req is still >= level,
-        # then interpolate to where N_req is exactly equal to level
-        for i in range(len(eta) - 2, -1, -1):
-            if N_req[i] >= level:
-                fraction = (N_req[i] - level) / (N_req[i] - N_req[i + 1])
-                return eta[i] + fraction * (eta[i + 1] - eta[i])
-        return 0.0
+def position_where(eta, values, level):
+    # from the tip: the first station where values >= level, then interpolate to values = level
+    for i in range(len(eta) - 2, -1, -1):
+        if values[i] >= level:
+            fraction = (values[i] - level) / (values[i] - values[i + 1])
+            return eta[i] + fraction * (eta[i + 1] - eta[i])
+    return 0.0
 
 
-class Spar_Web_Sizer:
-    # the web thickness is fixed: 2 walls, t_web = 2*t_shell.
-    # So we do not size it, we only check the shear stress (MS must be >= 0).
+class SparWeb:
+    """Spar web of 2 walls (thickness 2*t_shell). Shear stress tau = 1.5*Q/(t*h)."""
 
-    def __init__(self, tau_allow):
-        self.tau_allow = tau_allow
-
-    def size(self, panel, loads):
-        n = panel.n_stations
-        t_web = 2 * init.t_shell  # spar web = 2 x wall thickness
-
-        # shear stress in the web: tau = 1.5*Q/(t_web*h)
-        tau = np.zeros(n)
-        allowed = np.zeros(n)
-        for i in range(n):
-            tau[i] = 1.5 * abs(loads.Q[i]) / (t_web * panel.h[i])
-            allowed[i] = self.tau_allow
-        MS = margin_of_safety(allowed, tau)  # MS = tau_allow/tau - 1
-
-        # web volume = t_web * h * length, trapezes along the panel
-        volume = 0.0
-        for i in range(n - 1):
-            dy = panel.eta[i + 1] - panel.eta[i]  # length of this piece
-            volume = volume + t_web * (panel.h[i] + panel.h[i + 1]) / 2 * dy
-
-        return Spar_Web_Result(t_web, tau, MS, volume)
+    def __init__(self, panel, loads, shear_strength):
+        self.thickness = 2 * init.t_shell
+        self.shear_stress = 1.5 * np.abs(loads.shear_force) / (self.thickness * panel.spar_height)
+        self.margin = safety_margin(np.full(len(panel.eta), shear_strength), self.shear_stress)
+        self.volume = np.trapezoid(self.thickness * panel.spar_height, panel.eta)

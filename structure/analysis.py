@@ -1,310 +1,194 @@
 # analysis.py
-# Structure_Analysis runs all steps 0-9 in the right order, with the mass loop (step 7).
-#
-# For the performance team:
-#     from Structure.analysis import run_structure
-#     result = run_structure(c_root=0.22, m_fixed=1.10)
-#     print(result.m)
+# Runs all steps for one aircraft, with the mass loop:
+#     result = StructureAnalysis(inputs)        inputs = dictionary, see default_inputs()
+#     result.mass, result.x_cg, result.print_time, result.failed_checks(), ...
 
 import math
-import os
-import sys
-from dataclasses import dataclass
+import types
 
-# this lets you run this file directly (for example with the VS Code Run button):
-# it adds the project folder to the places where Python looks for imports
-this_folder = os.path.dirname(os.path.abspath(__file__))
-project_folder = os.path.dirname(this_folder)
-sys.path.insert(0, project_folder)
+import numpy as np
 
 import initializations as init
-# relative imports (".x" = file x.py in this folder): they work whatever the
-# folder is called. Run this file with:  python -m Structure.analysis
-from . import structure_inputs as si
+from . import structure_inputs
 from .airfoil import Airfoil
-from .geometry import Wing, V_Tail
-from .loads import Tabulated_Lift, Beam_Integrator, read_lift_file
-from .sizing import Spar_Cap_Sizer, Spar_Web_Sizer
-from .checks import Torsion_Check, Boom_Torsion_Check
-from .mass_print import Mass_Model, Mass_Budget, Print_Planner, shell_mean_chord, fixed_parts
+from .geometry import Panel, superellipse_chord
+from .loads import PanelLoads, elliptic_lift_shape, read_lift_file, tail_panel_forces
+from .sizing import SparCaps, SparWeb, smallest_margin
+from .torsion import WingTorsion
+from .mass_print import (MassTable, fixed_parts, print_cost, printed_volume, shell_mass,
+                         shell_mean_chord)
 
 
 def default_inputs():
-    # all values from structure_inputs.py in one dictionary, e.g. inputs["b"] = si.b
-    # vars(si) gives every name defined in that file, so a new value added there
-    # is available here automatically
-    inputs = dict(vars(si))
-    return inputs
+    """All values of structure_inputs.py in one dictionary, e.g. inputs["wing_span"]."""
+    return {name: value for name, value in vars(structure_inputs).items()
+            if not name.startswith("_") and not isinstance(value, types.ModuleType)}
 
 
-@dataclass
-class Analysis_Result:
-    inputs: dict
-    wing: Wing
-    v_tail: V_Tail
-    # mass loop (step 7)
-    m_fixed: float  # non-structure mass used in the loop [kg]
-    m: float  # final total mass [kg]
-    m_history: list  # mass after every loop, starting with the first guess [kg]
-    converged: bool
-    m_wing_shell: float  # [kg]
-    m_tail_shell: float  # [kg]
-    m_spar: float  # rods + webs, wing + tail [kg]
-    # wing: only one half is calculated, the other one is the same
-    wing_loads: object
-    wing_caps: object
-    wing_web: object
-    rod_length_wing: float  # all wing rods: 2 caps x 2 halves [m]
-    # V-tail: lists with one entry per panel
-    N_1: float  # force on panel 1 from split_load [N]
-    N_2: float  # force on panel 2 from split_load [N]
-    tail_loads: list
-    tail_caps: list
-    tail_webs: list
-    rod_length_tail: float  # all tail rods: 2 caps x 2 panels [m]
-    # checks (step 8)
-    torsion: object
-    boom: object
-    tail_area_ratio: float  # tail area seen from above / wing area [-]
-    # mass table, printing and cost (step 9)
-    mass_budget: Mass_Budget
-    print_jobs: list
-    rod_cost: float  # [EUR]
-    warnings: list
-
-
-class Structure_Analysis:
+class StructureAnalysis:
+    """All structures results of one aircraft. Everything is calculated when it is made."""
 
     def __init__(self, inputs):
-        self.inp = inputs
-        self.cap_sizer = Spar_Cap_Sizer(inputs["sigma_c"], inputs["l_rod_extension"])
-        self.web_sizer = Spar_Web_Sizer(inputs["tau_allow"])
+        self.inputs = inputs
+        self.warnings = []
+        self.make_geometry()  # steps 0-2
+        self.size_tail()  # steps 3-6 for the V-tail (does not depend on the mass)
+        self.mass_loop()  # steps 3-7 for the wing
+        self.torsion = WingTorsion(self.wing_half, inputs["cm_airfoil"],
+                                   inputs["petg_shear_modulus"])  # step 8
+        self.make_mass_table()  # step 9
+        self.print_and_cost()  # step 9
 
-    def run(self):
-        inp = self.inp
-        warnings = []
-
-        # ---------- steps 0 and 1: airfoils and geometry ----------
-        wing_airfoil = Airfoil(inp["wing_airfoil"])
-        tail_airfoil = Airfoil(inp["tail_airfoil"])
-        if inp["lift_file"] is None:
-            # no data from Aero yet: n_stations equally spaced wing stations and the dummy lift
-            wing = Wing(inp["b"], inp["c_root"], inp["c_tip"], wing_airfoil, inp["n_stations"],
-                        chord_function=inp["wing_chord_function"])
-            y_norm = inp["dummy_lift_y"]
-            L_shape = inp["dummy_lift_L"]
+    def make_geometry(self):
+        inp = self.inputs
+        if abs(float(inp["wing_spar_position"]) - 25.0) > 1e-9:
+            raise ValueError("the structures code needs the spar at 25 % chord")
+        if inp["wing_airfoil_file"]:
+            wing_airfoil = Airfoil(dat_file=inp["wing_airfoil_file"])
         else:
-            # data from Aero (XFLR5 file): the wing stations are Aero's y values,
-            # so the number of stations is the length of their L' vector.
-            # y is normalised (0 = root, 1 = tip), so we change it to metres with b/2
-            y_norm, L_shape = read_lift_file(inp["lift_file"], inp["lift_file_y_normalised"],
-                                             inp["b"] / 2)
-            self.check_aero_stations(y_norm, L_shape)
-            y_wing = []
-            for value in y_norm:
-                y_wing.append(value * inp["b"] / 2)
-            wing = Wing(inp["b"], inp["c_root"], inp["c_tip"], wing_airfoil, len(y_wing), y_wing,
-                        chord_function=inp["wing_chord_function"])
-        v_tail = V_Tail(inp["s_p"], inp["c_root_tail"], inp["c_tip_tail"], tail_airfoil,
-                        inp["gamma"], inp["n_stations"])
-        if inp["b"] > init.b_max:
-            warnings.append("wingspan b is larger than b_max")
+            wing_airfoil = Airfoil(naca=inp["wing_NACA"])
+        half_span = inp["wing_span"] / 2
+        wing_chord = superellipse_chord(inp["wing_root_chord"], inp["wing_taper_ratio"],
+                                        inp["wing_ellipticity"])
 
-        # ---------- step 2: fixed mass, shell masses and first mass guess ----------
-        # the non-structure parts (with their x for the CG) and their mass
-        parts = fixed_parts(inp)
-        m_parts = 0.0
-        for name, mass, x in parts:
-            m_parts = m_parts + mass
-        if inp["m_fixed"] is None:
-            m_fixed = m_parts
+        # lift shape: from Aero's XFLR5 file (then the stations are their y values) or elliptic
+        if inp["lift_file"]:
+            self.lift_y, self.lift_shape = read_lift_file(inp["lift_file"],
+                                                          inp["lift_file_y_normalised"], half_span)
+            stations = self.lift_y * half_span
         else:
-            m_fixed = inp["m_fixed"]
-            if abs(m_fixed - m_parts) > 0.001:
-                warnings.append(f"m_fixed = {m_fixed:.3f} kg is not the sum of the parts "
-                                f"({m_parts:.3f} kg), the difference has no x_CG")
+            self.lift_y, self.lift_shape = elliptic_lift_shape()
+            stations = np.linspace(0, half_span, inp["n_stations"])
+        self.wing_half = Panel("wing", half_span, wing_airfoil, wing_chord, stations)  # both halves the same
 
-        mass_model = Mass_Model(m_fixed)
-        m_wing_shell = mass_model.shell_mass(wing.panels)
-        m_tail_shell = mass_model.shell_mass(v_tail.panels)
-        m_shells = m_wing_shell + m_tail_shell
-        m = mass_model.total_mass(m_shells, inp["m_spar_guess"])
+        # V-tail: two panels with a straight taper (= ellipticity 1)
+        tail_chord = superellipse_chord(inp["tail_root_chord"],
+                                        inp["tail_tip_chord"] / inp["tail_root_chord"], 1.0)
+        tail_stations = np.linspace(0, inp["tail_panel_length"], inp["n_stations"])
+        tail_airfoil = Airfoil(naca=inp["tail_NACA"])
+        self.tail_panels = [Panel("tail_" + str(i + 1), inp["tail_panel_length"], tail_airfoil,
+                                  tail_chord, tail_stations) for i in range(2)]
 
-        # ---------- steps 3-6 for the V-tail ----------
-        # (the tail loads do not depend on the mass, so this is done only once)
-        N_1, N_2 = v_tail.split_load(inp["L_t"], inp["Y"])
-        if inp["use_tail_load_upper_bound"]:
-            N_max = v_tail.upper_bound_load(inp["CL_max_tail"], init.v_torsion)
-            N_tail = [N_max, N_max]
-        else:
-            N_tail = [N_1, N_2]
+        self.wing_area = 2 * self.wing_half.planform_area
+        tail_area_from_above = 2 * self.tail_panels[0].planform_area * math.cos(inp["tail_angle"])
+        self.tail_area_ratio = tail_area_from_above / self.wing_area
+        if inp["wing_span"] > init.b_max:
+            self.warnings.append("wing span is larger than b_max")
+        if self.tail_area_ratio > init.tail_area_ratio_max:
+            self.warnings.append("tail area seen from above is more than 20 % of the wing area")
+        for panel in [self.wing_half] + self.tail_panels:
+            if panel.too_thin:
+                self.warnings.append(panel.name + ": too thin for the spar, use a thicker "
+                                     "airfoil or a bigger chord")
 
-        tail_loads = []
-        tail_caps = []
-        tail_webs = []
-        rod_length_tail = 0.0
-        web_volume_tail = 0.0
-        for i in range(2):
-            panel = v_tail.panels[i]
-            # dummy lift shape over the panel (the panel is like one half of a wing,
-            # so the whole "wing" carries 2*N and this panel carries N)
-            lift = Tabulated_Lift(inp["dummy_lift_y"], inp["dummy_lift_L"], 2 * N_tail[i])
-            # sized exactly like a wing half (step 5 for the rods, step 6 for the web)
-            loads, caps, web = self.size_panel(panel, lift, N_tail[i])
-            tail_loads.append(loads)
-            tail_caps.append(caps)
-            tail_webs.append(web)
-            rod_length_tail = rod_length_tail + 2 * sum(caps.rod_lengths)  # 2 caps
-            web_volume_tail = web_volume_tail + web.volume
-
-        # ---------- step 7: mass loop around steps 3-6 for the wing ----------
-        m_history = [m]
-        converged = False
-        for iteration in range(inp["max_iterations"]):
-            n_ult = init.n_z * init.SF
-            F = n_ult * m * init.g  # F = n_ult*m*g, each half carries F/2
-
-            # Aero's lift shape (or the dummy one), y normalised
-            lift = Tabulated_Lift(y_norm, L_shape, F)
-
-            half = wing.panels[0]
-            wing_loads, wing_caps, wing_web = self.size_panel(half, lift, F / 2)
-
-            rod_length_wing = 2 * 2 * sum(wing_caps.rod_lengths)  # 2 caps x 2 halves
-            web_volume_wing = 2 * wing_web.volume  # 2 halves
-            m_spar = mass_model.spar_mass(rod_length_wing + rod_length_tail,
-                                          web_volume_wing + web_volume_tail)
-            m_new = mass_model.total_mass(m_shells, m_spar)
-            m_history.append(m_new)
-
-            change = abs(m_new - m)
-            m = m_new
-            if change <= inp["mass_tolerance"] * m:
-                converged = True
-                break
-
-        if not converged:
-            warnings.append("mass loop did not converge")
-        for warning in wing_caps.warnings:
-            warnings.append(warning)
-        for caps in tail_caps:
-            for warning in caps.warnings:
-                warnings.append(warning)
-
-        # ---------- step 8: checks ----------
-        torsion = Torsion_Check(inp["CM"], inp["G"], init.v_torsion).check(wing.panels[0])
-
-        boom_check = Boom_Torsion_Check(init.d_boom, inp["d_boom_inner"], inp["G_boom"], init.l_boom)
-        boom = boom_check.check(N_1, N_2, tail_loads[0].eta_cp)
-
-        # d) tail area check (only a warning)
-        tail_area_ratio = v_tail.S_projected / wing.S
-        if tail_area_ratio > init.tail_area_ratio_max:
-            warnings.append("tail area seen from above is more than tail_area_ratio_max * S")
-
-        # ---------- step 9: mass table, printing and cost ----------
-        mass_budget = self.make_mass_table(wing, v_tail, m_wing_shell, m_tail_shell,
-                                           rod_length_wing, rod_length_tail,
-                                           web_volume_wing, web_volume_tail,
-                                           parts, m_fixed - m_parts)
-        print_jobs = self.make_print_jobs(wing, v_tail, wing_web, tail_webs)
-        rod_cost = (rod_length_wing + rod_length_tail) * init.cost_per_l_CFRP
-
-        result = Analysis_Result(inp, wing, v_tail, m_fixed, m, m_history, converged, m_wing_shell,
-                                 m_tail_shell, m_spar, wing_loads, wing_caps, wing_web,
-                                 rod_length_wing, N_1, N_2, tail_loads, tail_caps, tail_webs,
-                                 rod_length_tail, torsion, boom, tail_area_ratio,
-                                 mass_budget, print_jobs, rod_cost, warnings)
-        return result
-
-    def check_aero_stations(self, y, L_prime):
-        # Aero's normalised y must go from 0 (root) to 1 (tip) and get bigger every step,
-        # otherwise we have no root value (Q_root, M_b_root) or no tip value (Q = M_b = 0)
-        if len(y) != len(L_prime):
-            raise ValueError("lift file: y and L' must have the same length")
-        if len(y) < 2:
-            raise ValueError("lift file: need at least 2 points")
-        if abs(y[0]) > 1e-6:
-            raise ValueError("lift file: first y must be 0 (the root), got " + str(y[0]))
-        if abs(y[-1] - 1) > 1e-6:
-            raise ValueError("lift file: last y must be 1 (the tip, y is normalised "
-                             "with b/2), got " + str(y[-1]))
-        for i in range(len(y) - 1):
-            if y[i + 1] <= y[i]:
-                raise ValueError("lift file: y must increase from root to tip")
-
-    def size_panel(self, panel, lift, F_half):
-        # steps 3-6 for one panel (wing half or tail panel): lift -> Q and M_b -> rods -> web
-        L_prime = lift.distribution(panel)
-        loads = Beam_Integrator(F_half).integrate(panel, L_prime)
-        caps = self.cap_sizer.size(panel, loads)
-        web = self.web_sizer.size(panel, loads)
+    def size_panel(self, panel, y_shape, lift_shape, force):
+        """Steps 3-6 for one panel: loads -> spar caps -> spar web."""
+        loads = PanelLoads(panel, y_shape, lift_shape, force)
+        caps = SparCaps(panel, loads, self.inputs["rod_strength"], self.inputs["rod_extension"])
+        web = SparWeb(panel, loads, self.inputs["petg_shear_strength"])
         return loads, caps, web
 
-    def make_mass_table(self, wing, v_tail, m_wing_shell, m_tail_shell, rod_length_wing,
-                        rod_length_tail, web_volume_wing, web_volume_tail, parts, m_rest):
-        # step 9: mass and x_CG of every item (x from the wing spar)
-        budget = Mass_Budget()
+    def size_tail(self):
+        inp = self.inputs
+        self.tail_forces = tail_panel_forces(inp["tail_lift"], inp["tail_side_force"],
+                                             inp["tail_angle"])
+        y, shape = elliptic_lift_shape()
+        self.tail_loads, self.tail_caps, self.tail_webs = [], [], []
+        for panel, force in zip(self.tail_panels, self.tail_forces):
+            loads, caps, web = self.size_panel(panel, y, shape, force)
+            self.tail_loads.append(loads)
+            self.tail_caps.append(caps)
+            self.tail_webs.append(web)
+        self.tail_rod_length = sum(2 * sum(caps.rod_lengths) for caps in self.tail_caps)  # 2 caps
+        self.tail_web_volume = sum(web.volume for web in self.tail_webs)
 
-        # wing: shell at (x_c - 0.25)*c, rods and web are at the spar (x = 0)
-        wing_half = wing.panels[0]
-        x_wing_shell = (wing_half.airfoil.x_c - 0.25) * shell_mean_chord(wing_half)
-        budget.add("wing_shell", m_wing_shell, x_wing_shell)
-        budget.add("wing_spar_rods", rod_length_wing * init.m_per_l_CFRP, 0.0)
-        budget.add("wing_spar_web", web_volume_wing * init.rho_PETG, 0.0)
+    def mass_loop(self):
+        """Step 7: mass -> wing loads -> spar -> new mass, until the mass stops changing."""
+        inp = self.inputs
+        self.parts = fixed_parts(inp)
+        self.fixed_mass = sum(mass for name, mass, x in self.parts)
+        self.wing_shell_mass = 2 * shell_mass(self.wing_half)
+        self.tail_shell_mass = sum(shell_mass(panel) for panel in self.tail_panels)
+        shells = self.wing_shell_mass + self.tail_shell_mass
 
-        # V-tail: at the tail LE + their own centroid (the tail spar is at 25 % chord)
-        tail = v_tail.panels[0]
-        x_le = self.inp["x_tail_le"]
-        x_tail_shell = x_le + tail.airfoil.x_c * shell_mean_chord(tail)
-        x_tail_spar = x_le + 0.25 * (tail.c_root + tail.c_tip) / 2
-        budget.add("tail_shell", m_tail_shell, x_tail_shell)
-        budget.add("tail_spar_rods", rod_length_tail * init.m_per_l_CFRP, x_tail_spar)
-        budget.add("tail_spar_web", web_volume_tail * init.rho_PETG, x_tail_spar)
+        self.mass = self.fixed_mass + shells + inp["spar_mass_guess"]
+        self.mass_history = [self.mass]
+        self.converged = False
+        for _ in range(inp["max_iterations"]):
+            wing_force = init.n_z * init.SF * self.mass * init.g  # each half carries half of it
+            self.wing_loads, self.wing_caps, self.wing_web = self.size_panel(
+                self.wing_half, self.lift_y, self.lift_shape, wing_force / 2)
+            self.wing_rod_length = 4 * sum(self.wing_caps.rod_lengths)  # 2 caps x 2 halves
+            self.wing_web_volume = 2 * self.wing_web.volume
+            self.spar_mass = ((self.wing_rod_length + self.tail_rod_length) * init.m_per_l_CFRP
+                              + (self.wing_web_volume + self.tail_web_volume) * init.rho_PETG)
+            new_mass = self.fixed_mass + shells + self.spar_mass
+            change = abs(new_mass - self.mass)
+            self.mass = new_mass
+            self.mass_history.append(new_mass)
+            if change <= inp["mass_tolerance"] * new_mass:
+                self.converged = True
+                break
+        if not self.converged:
+            self.warnings.append("mass loop did not converge")
 
-        # all non-structure parts, each with its own x
-        for name, mass, x in parts:
-            budget.add(name, mass, x)
-        # only if m_fixed was given as a number: the part of it that is not in the list
-        if abs(m_rest) > 1e-9:
-            budget.add("fixed_mass_rest", m_rest, math.nan)
-        return budget
+    def make_mass_table(self):
+        """Step 9: every part with its mass and x (from the spar) -> centre of gravity."""
+        inp = self.inputs
+        tail = self.tail_panels[0]
+        x_wing_shell = (self.wing_half.airfoil.x_centroid - 0.25) * shell_mean_chord(self.wing_half)
+        x_tail_shell = inp["x_tail_le"] + tail.airfoil.x_centroid * shell_mean_chord(tail)
+        x_tail_spar = inp["x_tail_le"] + 0.25 * (inp["tail_root_chord"] + inp["tail_tip_chord"]) / 2
 
-    def make_print_jobs(self, wing, v_tail, wing_web, tail_webs):
-        # step 9: every wing half and every tail panel is split into its own print jobs
-        planner = Print_Planner()
-        jobs = []
+        self.mass_table = MassTable()
+        self.mass_table.add("wing_shell", self.wing_shell_mass, x_wing_shell)
+        self.mass_table.add("wing_spar_rods", self.wing_rod_length * init.m_per_l_CFRP, 0.0)
+        self.mass_table.add("wing_spar_web", self.wing_web_volume * init.rho_PETG, 0.0)
+        self.mass_table.add("tail_shell", self.tail_shell_mass, x_tail_shell)
+        self.mass_table.add("tail_spar_rods", self.tail_rod_length * init.m_per_l_CFRP, x_tail_spar)
+        self.mass_table.add("tail_spar_web", self.tail_web_volume * init.rho_PETG, x_tail_spar)
+        for name, mass, x in self.parts:
+            self.mass_table.add(name, mass, x)
+        # x_cg from the wing root LE: the spar is at 25 % of the root chord
+        self.x_cg = self.mass_table.x_cg() + 0.25 * inp["wing_root_chord"]
 
-        n = self.inp["n_print_jobs_per_wing_half"]
-        for panel in wing.panels:
-            volume = planner.printed_volume(panel, wing_web.volume)
-            for j in range(n):
-                jobs.append(planner.job(panel.name + "_" + str(j + 1), volume / n))
+    def print_and_cost(self):
+        """Step 9: printing time and cost of all printed parts, length and cost of all rods."""
+        volume = 2 * printed_volume(self.wing_half, self.wing_web)  # 2 wing halves
+        for panel, web in zip(self.tail_panels, self.tail_webs):
+            volume += printed_volume(panel, web)
+        self.printed_volume = volume
+        self.print_time = volume / init.print_rate
+        self.print_cost = print_cost(self.print_time)
+        self.rod_length = self.wing_rod_length + self.tail_rod_length
+        self.rod_cost = self.rod_length * init.cost_per_l_CFRP
 
-        # the V-tail panels are printed separately, like the wing halves
-        n = self.inp["n_print_jobs_per_tail_panel"]
-        for i in range(2):
-            panel = v_tail.panels[i]
-            volume = planner.printed_volume(panel, tail_webs[i].volume)
-            for j in range(n):
-                jobs.append(planner.job(panel.name + "_" + str(j + 1), volume / n))
-
-        return jobs
-
-
-def run_structure(**overrides):
-    # runs everything with the values from structure_inputs.py.
-    # you can change values with keywords, for example run_structure(c_root=0.22, m_fixed=1.10)
-    inputs = default_inputs()
-    for key in overrides:
-        if key not in inputs:
-            raise KeyError("unknown input: " + key)
-        inputs[key] = overrides[key]
-    analysis = Structure_Analysis(inputs)
-    return analysis.run()
-
-
-if __name__ == "__main__":
-    from .report import Report
-    result = run_structure()
-    Report(result).print_summary()
+    def failed_checks(self):
+        """Names of all checks that did not pass (empty list = the structure is feasible)."""
+        failed = []
+        if not self.converged:
+            failed.append("mass loop did not converge")
+        if self.inputs["wing_span"] > init.b_max:
+            failed.append("wing span > b_max")
+        for panel in [self.wing_half] + self.tail_panels:
+            if panel.too_thin:
+                failed.append(panel.name + ": too thin for the spar")
+        all_caps = [("wing", self.wing_caps)] + list(zip(["tail_1", "tail_2"], self.tail_caps))
+        all_webs = [("wing", self.wing_web)] + list(zip(["tail_1", "tail_2"], self.tail_webs))
+        for name, caps in all_caps:
+            if smallest_margin(caps.margin) < 0:
+                failed.append(name + " spar caps: margin < 0")
+            if max(caps.rod_lengths) > init.l_spar_cap_max:
+                failed.append(name + " spar caps: rod longer than l_spar_cap_max")
+        for name, web in all_webs:
+            if smallest_margin(web.margin) < 0:
+                failed.append(name + " spar web: margin < 0")
+        if not self.torsion.ok:
+            failed.append("wing tip twist > 4 deg")
+        # RFP placement rules
+        if not init.x_batt_min <= self.inputs["x_battery"] <= init.x_batt_max:
+            failed.append("battery outside the allowed area (x_batt_min .. x_batt_max)")
+        for gear in ["x_main_gear", "x_nose_gear"]:
+            if not any(abs(self.inputs[gear] - x) < 1e-9 for x in init.x_gear_options):
+                failed.append(gear + " is not one of init.x_gear_options")
+        return failed
