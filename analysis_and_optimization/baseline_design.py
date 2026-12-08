@@ -97,12 +97,14 @@ BUNDLED_XFOIL = REPO_ROOT / "tools" / "xfoil" / "windows" / "xfoil.exe"
 
 
 def xfoil_path():
-    """XFOIL executable: XFOIL_PATH if set, else the copy in tools/xfoil on
-    Windows, else `xfoil` on the PATH (macOS/Linux). See README.md."""
+    """XFOIL_PATH if set, else bundled runner/binary, else `xfoil` on PATH."""
     if os.environ.get("XFOIL_PATH"):
         return os.environ["XFOIL_PATH"]
     if sys.platform == "win32":
         return str(BUNDLED_XFOIL)
+    bundled_linux = REPO_ROOT / "tools" / "xfoil" / "linux" / "xfoil"
+    if sys.platform.startswith("linux") and bundled_linux.is_file():
+        return str(bundled_linux)
     return "xfoil"
 
 
