@@ -65,7 +65,7 @@ def moment_balance(wing_obj, tail_obj, design_velocity, x_cg, tail_pos, alpha, i
     # Question: is this moment actually the one around the aerodynamic center? Because then it should be const for arbitrary AoA
     M_wing = 0.5 * initializations.rho * design_velocity**2 * wing_moment_coefficient(wing_obj, alpha, incidence, design_velocity) * wing_obj.mac * wing_obj.S
     L_wing = 0.5 * initializations.rho * design_velocity**2 * wing_lift_coefficient(wing_obj, alpha, incidence, design_velocity) * wing_obj.S
-    L_tail = 0.5 * initializations.rho * design_velocity**2 * wing_lift_coefficient(wing_obj, alpha_t, incidence_t, design_velocity) * wing_obj.S
+    L_tail = 0.5 * initializations.rho * design_velocity**2 * wing_lift_coefficient(tail_obj, alpha_t, incidence_t, design_velocity) * tail_obj.S
     # Now return the sum of the moments from main wing airfoil, main wing lift and h. tail lift contributions
     return M_wing + L_wing * l_acW_cg(x_cg, wing_obj.wing.spar_position, wing_obj.wing.root_chord) - L_tail * l_h_pos(tail_pos, wing_obj.wing.root_chord, tail_obj.wing.root_chord)
 
@@ -94,7 +94,7 @@ def main():
     main_wing = aero.prepare(BASELINE_DESIGN)
     horizontal_tail =  aero.prepare(TAIL_DESIGN)
     l_h = l_h_pos(HTP_x_position, main_wing.wing_args["root_chord"], horizontal_tail.wing_args["root_chord"])#np.linspace(0.6, 0.75, 3)# 0.75 # horizontal tail distance
-    x_cg = 0 #np.linspace(-0.15, 0.15, 3)
+    x_cg = -0.05 #np.linspace(-0.15, 0.15, 3)
     # Calculate the current static margin:
     adg = avg_downwash_gradient(main_wing.AR, main_wing.wing_args["taper_ratio"], 0, l_h, main_wing.span)
     V_h = tail_volume_coefficient(l_h, horizontal_tail.S, main_wing.mac, main_wing.S)
@@ -102,7 +102,7 @@ def main():
     print(check_sm(x_n, x_cg, main_wing.mac))
     # Check the moments
     design_velocity = 20
-    res = moment_balance(main_wing, horizontal_tail, design_velocity, x_cg, l_h, 3, 0, 3, -4.5) # Note: Caution with the step size; Trimmed between -4 and -4.5 deg incidence
+    res = moment_balance(main_wing, horizontal_tail, design_velocity, x_cg, l_h, 3, 0, 3, -7) # Note: Caution with the step size; Trimmed between -4 and -4.5 deg incidence
     print(res)
     
     
