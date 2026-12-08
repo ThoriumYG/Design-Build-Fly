@@ -1,88 +1,122 @@
 # structures.py
 """
 =============================================================================
- STRUCTURES TEMPLATE  (TUM Design/Build/Fly WS 2026/27)
+ STRUCTURES OUTPUTS  (TUM Design/Build/Fly WS 2026/27)
 =============================================================================
 
-HOW THIS FILE WORKS
--------------------
-Part A  OUTPUTS       Functions the other teams call. Keep NAME, ARGUMENT,
-                      RETURN TYPE and UNIT exactly as they are. Replace the
-                      PLACEHOLDER body with a call to your calculation steps.
-Part B  STEPS         The calculations you need, with the lecture equation in
-                      each docstring (Structure input presentation + RFP).
-                      Simple equations are already written; "TODO" is yours.
+The functions in this file are what the other teams call. Names, arguments,
+return types and units are the same as in the team template. Every value is
+taken from our structures loop (steps 0-9 with the mass loop, see analysis.py);
+nothing here is a hand number. One run takes about 0.015 s.
 
-WHAT WE NEED FROM OTHER TEAMS (call these, never copy numbers)
---------------------------------------------------------------
-  aerodynamics.wing_planform(design_variables)          geometry
-  aerodynamics.lift_dist_stall_speed / _max_speed       load cases
-  propulsion.propulsion_weight(design_variables)  [kg]  mass, CG
+WHAT WE GIVE TO OTHER TEAMS
+---------------------------
+  aircraft_mass(design_variables)       [kg]   -> Performance, Aerodynamics
+  CG_position(design_variables)         [m]    -> Aerodynamics (static margin)
+  printing_time(design_variables)       [s]    -> Performance
+  printing_cost(design_variables)       [EUR]  -> Performance (cost_AC: printing + penalty)
+  spar_cap_length(design_variables)     [m]    -> all CFRP rods, wing + tail
+  spar_cap_cost(design_variables)       [EUR]  -> Performance (cost_AC: CFRP rods)
+  structure_feasible(design_variables)  bool   -> optimiser (all checks passed?)
+  structure_result(design_variables)           -> everything else (loads, rods,
+                                                  mass table, print jobs, ...)
 
-WHAT WE GIVE TO OTHER TEAMS (Part A)
-------------------------------------
-  aircraft_mass   -> Performance, Aerodynamics
-  CG_position     -> Aerodynamics (static margin)
-  printing_time   -> Performance
-  printing_cost   -> Performance (score: cost_AC = printing + penalty + components)
-  spar_cap_cost   -> Performance (score: CFRP rods, part of the component costs)
+WHAT WE TAKE FROM OTHER TEAMS (through design_variables)
+--------------------------------------------------------
+  design_variables = None  -> only the values in structure_inputs.py
+                              (for testing our code on its own)
+  design_variables = dict  -> the team aircraft (see baseline_design.py):
+     wing keys (wing_span, wing_root_chord, wing_taper_ratio, wing_ellipticity,
+       wing_spar_position, wing_NACA, ...) -> Aero's own Wing object
+       (aerodynamics.wing_kwargs + wing_creation.Wing): span, chord shape
+       incl. ellipticity, airfoil. If one wing key is given, all are needed.
+     "motor", "battery", "propeller", "main_gear", "n_wheels", "nose_gear_length"
+       -> the chosen parts (masses from initializations.py)
+     any key with the same name as a value in structure_inputs.py
+     (for example "m_fixed", "x_battery", "L_t") is used as it is,
+     after the translation above. All other keys are ignored.
+  Still from structure_inputs.py (nobody sends them yet): V-tail geometry,
+  tail loads, materials, part positions, and the SHAPE of the wing lift
+  (elliptic). The size of the wing lift is n_z*SF*m*g from our mass loop.
+  (aerodynamics.lift_dist_* is not used here: it calls aircraft_mass itself.)
 
-Load case rules (RFP): n_z = 6, safety factor 1.5 (2.0 for printed parts in
-bending without CFRP), torsion at tip <= 4 deg at 25 m/s.
-Units: SI (m, kg, s, N, Pa, rad).
+Load case rules (RFP): n_z = 6, safety factor 1.5, torsion at tip <= 4 deg at 25 m/s.
+Units: SI (m, kg, s, N, Pa, rad), costs in EUR.
 """
 
 import math
+import os
+import sys
 
-import numpy as np
+# the project folder on the import path, for initializations.py and the other teams;
+# when another team imports this file it is already there and this changes nothing
+project_folder = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if project_folder not in sys.path:
+    sys.path.insert(0, project_folder)
 
 import initializations as init
+# relative imports (".x" = file x.py in this folder): they work whatever the
+# folder is called. Run this file with:  python -m Structure.structures
+from .analysis import default_inputs, Structure_Analysis
+from .mass_print import printing_penalty
+
+
+# team keys (baseline_design.py) -> our names (structure_inputs.py)
+COMPONENT_KEYS = {
+    "motor": "motor_key",
+    "battery": "battery_key",
+    "propeller": "propeller_key",
+    "main_gear": "main_gear_key",
+    "n_wheels": "n_wheels",
+    "nose_gear_length": "l_nose_gear",
+}
 
 
 # ============================================================================
-# PART A - OUTPUTS (other teams call these)
+# OUTPUTS (other teams call these)
 # ============================================================================
 def aircraft_mass(design_variables):
-    """Total take-off mass: structure + propulsion + fixed RFP parts + gear.
-    Returns float [kg].  Used by: Performance (every phase), Aerodynamics.
-    Status: PLACEHOLDER (2.2 kg, first hand estimate).
-    Later: sum of the masses in mass_table()."""
-    return 2.2
+    """Total take-off mass after the mass loop [kg].
+    = fixed parts (RFP parts, motor, battery, propeller, gear)
+      + wing shell + tail shell + spar (rods + webs).
+    Used by: Performance (every phase), Aerodynamics."""
+    return structure_result(design_variables).m
 
 
 def CG_position(design_variables):
     """Centre of gravity x_CG from the wing root leading edge [m],
     + = towards the tail (same reference as aerodynamics.NP_position).
-    Later: center_of_gravity(mass_table(...))."""
-    raise NotImplementedError("Structures: CG_position")
+
+    Every item of our mass table has its x from the spar (structure parts from
+    the sizing, all other parts from initializations.py). The spar is at 25 %
+    of the root chord, so the root LE is 0.25*c_root in front of it."""
+    result = structure_result(design_variables)
+    x_CG_from_spar = result.mass_budget.x_CG()
+    return x_CG_from_spar + 0.25 * result.inputs["c_root"]
 
 
 def printing_time(design_variables):
-    """Total printing time of all printed parts [s] (25 h = 90000 s).
-    Used by: Performance (10 EUR/h + penalty above 30 h).
-    Status: PLACEHOLDER (25 h). Later: print_time_from_volume(total volume)."""
-    return 25.0 * 3600.0
+    """Total printing time of all printed parts (all print jobs) [s].
+    Used by: Performance."""
+    return total_print_time(structure_result(design_variables))
 
 
 def printing_cost(design_variables):
     """Printing cost + printing penalty cost [EUR] (RFP p. 8, eq. 4 and 5):
         cost_printing = T_print * 10 EUR/h
         cost_penalty  = e^(0.4 * (T_print - 30 h))  [EUR]
+    T_print = printing_time (all parts together).
     Used by: Performance (cost_AC in the score, together with
     propulsion.total_component_cost)."""
     T_print = printing_time(design_variables)  # [s]
-    cost_printing = init.print_cost_rate * T_print
-    cost_penalty = math.exp(init.k_print_penalty * (T_print - init.T_print_free))
-    return cost_printing + cost_penalty
+    return init.print_cost_rate * T_print + printing_penalty(T_print)
 
 
 def spar_cap_length(design_variables):
-    """Total length of all CFRP spar cap rods (wing + tail) [m].
-    Status: PLACEHOLDER = 2 * wing span (one upper and one lower cap over the
-    full wing span, no tail cap). Later: from the spar sizing (number of rods
-    per cap from the bending moment, max. 1 m per rod, tail cap to 80 % of the
-    tail span, RFP p. 7-8)."""
-    return 2.0 * design_variables["wing_span"]
+    """Total length of all CFRP spar cap rods, wing + tail [m]
+    (from the spar sizing: rods per cap from the bending moment)."""
+    result = structure_result(design_variables)
+    return result.rod_length_wing + result.rod_length_tail
 
 
 def spar_cap_cost(design_variables):
@@ -91,85 +125,124 @@ def spar_cap_cost(design_variables):
     return init.cost_per_l_CFRP * spar_cap_length(design_variables)
 
 
+def structure_feasible(design_variables):
+    """True if the structure passes every check [bool]:
+    mass loop converged, b <= b_max, all spar caps and webs with MS >= 0,
+    no rod longer than l_spar_cap_max, tip twist <= 4 deg.
+    (The tail area ratio is only a warning and is not checked here.)"""
+    return len(failed_checks(structure_result(design_variables))) == 0
+
+
+def structure_result(design_variables):
+    """Runs our structures loop for this aircraft and returns the whole
+    Analysis_Result (see analysis.py), for anything not covered above:
+      .m, .m_fixed, .m_wing_shell, .m_tail_shell, .m_spar   masses [kg]
+      .wing_loads.Q / .M_b                                  root = index 0
+      .wing_caps.N, .wing_caps.rod_lengths                  rods per cap
+      .torsion.twist_tip  [rad]   .boom   .tail_area_ratio
+      .mass_budget.items  (name, mass, x_CG from the spar)
+      .print_jobs  (name, volume, T_print, cost)   .rod_cost   .warnings"""
+    inputs = structure_inputs_for(design_variables)
+    return Structure_Analysis(inputs).run()
+
+
 # ============================================================================
-# PART B - CALCULATION STEPS
+# HELPERS
 # ============================================================================
-# --- step 1: geometry of the printed parts ------------------------------------
-def wetted_area_and_volume(planform):
-    """Wetted surface S_wet [m^2] and volume V [m^3] of a wing or tail.
-    Lecture: wetted surface = sum of individual trapezes,
-             volume = sum of individual frustums (airfoil thickness).  TODO."""
-    raise NotImplementedError("Structures: S_wet and volume")
+def structure_inputs_for(design_variables):
+    """Our input dictionary (structure_inputs.py) with the values of this
+    aircraft put in. See the top of this file for which keys are used."""
+    inputs = default_inputs()
+    if design_variables is None:
+        return inputs
+
+    # wing from Aerodynamics: their Wing object, so span, chord shape and airfoil
+    # are exactly theirs. (imported here, not at the top, because
+    # aerodynamics.py imports this file too)
+    from aerodynamics import aerodynamics
+    from aerodynamics.wing_creation import Wing
+
+    if any(key in design_variables for key in aerodynamics.WING_KEYS):
+        wing = Wing(**aerodynamics.wing_kwargs(design_variables), n_panels=20)
+        if abs(wing.spar_position - 0.25) > 1e-9:
+            raise ValueError("Structures: the spar must be at 25 % chord, "
+                             "wing_spar_position is " + str(wing.spar_position * 100))
+        inputs["b"] = wing.wing_span
+        inputs["c_root"] = wing.root_chord
+        inputs["c_tip"] = wing.root_chord * wing.taper_ratio
+        inputs["wing_chord_function"] = wing.chord  # chord(eta_norm) incl. ellipticity
+        inputs["wing_airfoil"] = "NACA" + wing.NACA
+
+    # chosen parts
+    for team_key in COMPONENT_KEYS:
+        if team_key in design_variables:
+            inputs[COMPONENT_KEYS[team_key]] = design_variables[team_key]
+
+    # keys with our own names (these win)
+    for key in design_variables:
+        if key in inputs:
+            inputs[key] = design_variables[key]
+    return inputs
 
 
-# --- step 2: masses -----------------------------------------------------------
-def printed_part_mass(S_wet, V):
-    """m = rho_PETG * (2 * 0.4 mm * S_wet + 8 % * V)  [kg]
-    (shell of 2 x 0.4 mm walls + 8 % infill). Same formula for wing and tail."""
-    return init.rho_PETG * (2 * init.t_shell * S_wet + init.infill * V)
+def total_print_time(result):
+    """Sum of the print times of all print jobs [s]."""
+    total_time = 0.0
+    for job in result.print_jobs:
+        total_time = total_time + job.T_print
+    return total_time
 
 
-def mass_table(design_variables):
-    """List of all parts as (name, mass [kg], x_CG [m]): fixed RFP components
-    (init.fixed_components), wing, tail, spar caps, gear, and
-    propulsion.propulsion_weight(). "Don't forget any components!"  TODO."""
-    raise NotImplementedError("Structures: mass table")
+def failed_checks(result):
+    """List with the name of every check that did not pass (empty = all passed)."""
+    failed = []
+    if not result.converged:
+        failed.append("mass loop did not converge")
+    if result.wing.b > init.b_max:
+        failed.append("wingspan b > b_max")
+    all_caps = [("wing", result.wing_caps)]
+    all_webs = [("wing", result.wing_web)]
+    for i in range(2):
+        all_caps.append(("tail panel " + str(i + 1), result.tail_caps[i]))
+        all_webs.append(("tail panel " + str(i + 1), result.tail_webs[i]))
+    for name, caps in all_caps:
+        if smallest_margin(caps.MS) < 0:
+            failed.append(name + " spar caps: MS < 0")
+        if max(caps.rod_lengths) > init.l_spar_cap_max:
+            failed.append(name + " spar caps: rod longer than l_spar_cap_max")
+    for name, web in all_webs:
+        if smallest_margin(web.MS) < 0:
+            failed.append(name + " spar web: MS < 0")
+    if not result.torsion.passed:
+        failed.append("wing tip twist > twist_tip_max")
+    return failed
 
 
-def center_of_gravity(parts):
-    """x_CG = sum(m_i * x_i) / sum(m_i)  [m], parts = [(name, m, x), ...]."""
-    m_total = sum(m for _, m, _ in parts)
-    return sum(m * x for _, m, x in parts) / m_total
+def smallest_margin(MS):
+    # smallest margin of safety, NaN values (stations without load) are skipped
+    smallest = math.inf
+    for value in MS:
+        if not math.isnan(value) and value < smallest:
+            smallest = value
+    return smallest
 
 
-# --- step 3: loads (massless wing, point masses at the fuselage) --------------
-def shear_and_bending(y, lift_per_span, load_factor=init.n_z):
-    """Shear force Q(y) [N] and bending moment M(y) [N m] along the half span,
-    integrated from the tip to the root (numerical, grid points):
-        Q(y) = integral_y^tip  n * l(eta) d eta
-        M(y) = integral_y^tip  Q(eta) d eta
-    lift_per_span from aerodynamics.lift_dist_*  [N/m]."""
-    load = load_factor * np.asarray(lift_per_span)
-    y = np.asarray(y)
-    dy = np.diff(y)
-    Q = np.zeros_like(y)
-    M = np.zeros_like(y)
-    for i in range(len(y) - 2, -1, -1):  # tip -> root, trapezoid rule
-        Q[i] = Q[i + 1] + 0.5 * (load[i] + load[i + 1]) * dy[i]
-        M[i] = M[i + 1] + 0.5 * (Q[i] + Q[i + 1]) * dy[i]
-    return Q, M
+if __name__ == "__main__":
+    # quick check: the outputs with structure_inputs.py only, then with the baseline design
+    cases = [("structure_inputs.py only", None)]
+    try:
+        from analysis_and_optimization.baseline_design import BASELINE_DESIGN
+        cases.append(("BASELINE_DESIGN", BASELINE_DESIGN))
+    except ImportError as error:
+        print("(BASELINE_DESIGN skipped, aerodynamics cannot be imported:", error, ")")
 
-
-# --- step 4: spar sizing (strength) ---------------------------------------------
-def spar_cap_stress(M, section_modulus):
-    """Normal stress in the spar caps: sigma = M / S_section  [Pa].
-    Must be <= sigma_max / safety factor 1.5. Caps = 1 mm CFRP rods."""
-    return M / section_modulus
-
-
-def spar_web_stress(Q, web_area):
-    """Shear stress in the web: tau = 1.5 * Q / A  [Pa]
-    (1.5 is the shape factor, NOT the safety factor)."""
-    return 1.5 * Q / web_area
-
-
-# --- step 5: torsion (stiffness) -------------------------------------------------
-def torsional_moment_section(cm, v, S_section, chord, rho=init.rho):
-    """Pitching moment of one wing section: M = cm * 1/2 rho v^2 * S * l  [N m].
-    Sum from tip to root gives the torsional moment M_T(y).
-    Only valid for unswept wings with the spar at 25 % chord."""
-    return cm * 0.5 * rho * v**2 * S_section * chord
-
-
-def twist_rate(M_T, G, A_m, perimeter_over_thickness):
-    """phi' = M_T / (G * I_T)  with  I_T = (2 A_m)^2 / (closed integral ds/t)
-    [rad/m]. Integrate over the span -> tip twist, RFP: <= 4 deg at 25 m/s."""
-    I_T = (2 * A_m) ** 2 / perimeter_over_thickness
-    return M_T / (G * I_T)
-
-
-# --- step 6: printing time -----------------------------------------------------
-def print_time_from_volume(V_printed):
-    """T_print = V_printed / (20 cm^3/h)  [s]. V_printed = printed material
-    volume (shell + infill) [m^3]."""
-    return V_printed / init.print_rate
+    for label, dv in cases:
+        print("---", label, "---")
+        print("aircraft_mass      =", round(aircraft_mass(dv), 4), "kg")
+        print("CG_position        =", round(CG_position(dv), 4), "m from the wing root LE")
+        print("printing_time      =", round(printing_time(dv) / 3600, 2), "h")
+        print("printing_cost      =", round(printing_cost(dv), 2), "EUR (incl. penalty)")
+        print("spar_cap_length    =", round(spar_cap_length(dv), 3), "m")
+        print("spar_cap_cost      =", round(spar_cap_cost(dv), 2), "EUR")
+        print("structure_feasible =", structure_feasible(dv),
+              failed_checks(structure_result(dv)))
