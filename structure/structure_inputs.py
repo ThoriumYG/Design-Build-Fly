@@ -18,7 +18,7 @@ import initializations as init
 n_stations = 101  # stations per panel, root -> tip
 
 # --- wing (same names as the team design variables) ---
-wing_span = 1.5  # tip to tip [m]  # PLACEHOLDER (Aero)
+wing_span = 2.0  # tip to tip [m]  # PLACEHOLDER (Aero)
 wing_root_chord = 0.20  # [m]  # PLACEHOLDER (Aero)
 wing_taper_ratio = 0.7  # tip chord / root chord [-]  # PLACEHOLDER (Aero)
 wing_ellipticity = 1.0  # 1 = straight taper, 2 = ellipse [-]  # PLACEHOLDER (Aero)
@@ -34,10 +34,10 @@ lift_file = None  # PLACEHOLDER (Aero)
 lift_file_y_normalised = True  # True: y-span is y/(b/2) (0..1); False: y-span in metres
 
 # --- V-tail ---
-tail_panel_length = 0.25  # true length along one panel [m]  # PLACEHOLDER (Aero)
-tail_root_chord = 0.12  # [m]  # PLACEHOLDER (Aero)
-tail_tip_chord = 0.10  # [m]  # PLACEHOLDER (Aero)
-tail_NACA = "0009"  # PLACEHOLDER (Aero)
+tail_panel_length = 0.20  # true length along one panel [m]  # PLACEHOLDER (Aero)
+tail_root_chord = 0.11  # [m]  # PLACEHOLDER (Aero)
+tail_tip_chord = 0.08  # [m]  # PLACEHOLDER (Aero)
+tail_NACA = "0008"  # PLACEHOLDER (Aero)
 tail_angle = math.radians(40.0)  # V angle from horizontal [rad]  # PLACEHOLDER (Aero)
 x_tail_le = init.l_boom  # x of the tail root LE from the spar [m]  # PLACEHOLDER (CAD)
 

@@ -6,6 +6,10 @@ prints a summary and saves plots.png in the output folder.
 From the project folder:   python Structure/main.py
 """
 
+# True:  use the team BASELINE_DESIGN (analysis_and_optimization/baseline_design.py)
+# False: use the values in structure_inputs.py
+USE_BASELINE = True
+
 import importlib
 import math
 import os
@@ -22,9 +26,12 @@ sys.path.insert(0, project_folder)  # so initializations.py and this folder can 
 
 import initializations as init
 
-# this folder as a package, whatever it is called ("Structure" or "structure")
-structures = importlib.import_module(os.path.basename(this_folder) + ".structures")
-smallest_margin = importlib.import_module(os.path.basename(this_folder) + ".sizing").smallest_margin
+# this folder as a package, whatever it is called ("Structure" or "structure").
+# Take the real name from the disk: Windows accepts any case in the path, Python imports do not.
+package = next(name for name in os.listdir(project_folder)
+               if name.lower() == os.path.basename(this_folder).lower())
+structures = importlib.import_module(package + ".structures")
+smallest_margin = importlib.import_module(package + ".sizing").smallest_margin
 
 
 def check_line(ok, text):
@@ -105,7 +112,13 @@ def save_plots(r, path):
 
 
 if __name__ == "__main__":
-    result = structures.structure_result(None)
+    if USE_BASELINE:
+        # team baseline (loads Aero and scipy, so it is slower)
+        from analysis_and_optimization.baseline_design import BASELINE_DESIGN
+        print("Using the team BASELINE_DESIGN")
+        result = structures.structure_result(BASELINE_DESIGN)
+    else:
+        result = structures.structure_result(None)  # values from structure_inputs.py
     print_summary(result)
     output_folder = os.path.join(this_folder, "output")
     os.makedirs(output_folder, exist_ok=True)
