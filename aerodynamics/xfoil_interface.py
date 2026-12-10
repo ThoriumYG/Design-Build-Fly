@@ -7,7 +7,7 @@ Sections of this file:
   runner        - XfoilSettings, XfoilRunner, read_polar_file
   polars        - PolarGrid, SectionPolar
   database      - PolarDatabase (memory + disk cache)
-  wing_adapter  - wing_airfoils, wing_stations, re_samples, xfoil_settings_for, wing_polars
+  wing_adapter  - wing_airfoils, wing_stations, re_lattice, xfoil_settings_for, wing_polars
 """
 from __future__ import annotations
 
@@ -28,8 +28,8 @@ import pandas as pd
 from scipy.interpolate import RegularGridInterpolator
 
 __all__ = ["AirfoilSpec", "PolarDatabase", "PolarGrid", "SectionPolar", "XfoilRunner",
-           "XfoilSettings", "read_polar_file", "re_samples", "wing_airfoils", "wing_polars",
-           "wing_stations", "xfoil_settings_for"]
+           "XfoilSettings", "read_polar_file", "re_lattice", "wing_airfoils",
+           "wing_polars", "wing_stations", "xfoil_settings_for"]
 
 
 # ============================================================================
@@ -633,11 +633,12 @@ def _refined_extremum(x, y, i):
 #     grid = db.get_polar(AirfoilSpec.from_naca("2412"), re_values=[2e5, 3e5, 4e5])
 #     cl, cd, cm = grid.coefficients(alpha=4.0, re=3.2e5)
 #
-# You decide which Reynolds numbers to run (see `wing_adapter.re_samples`).
+# You decide which Reynolds numbers to run; the wing code always asks for
+# points of the fixed lattice `wing_adapter.re_lattice`, so the same Re values
+# come back for every speed and every wing.
 # Results are cached per (airfoil, settings, Re) in memory and, optionally, as
-# .npz files on disk, so re-running the same wing/flight condition while you
-# develop the lifting-line code does not call XFOIL again. Failed runs are
-# cached too.
+# .npz files on disk (one file per Re: polar_cache/<airfoil>_<settings>/re_*.npz).
+# XFOIL only runs for Re values not cached yet. Failed runs are cached too.
 
 class PolarDatabase:
     def __init__(self, runner: XfoilRunner, settings: XfoilSettings | None = None,
@@ -735,12 +736,12 @@ class PolarDatabase:
 # (holding an AirfoilSpec or a NACA code per row), it is used automatically
 # instead of `wing.NACA`.
 #
-# Reynolds numbers: for one wing at one flight speed, Re varies along
-# the span due to chord variations. `re_samples` picks log-spaced Re
-# values covering the Re range of the wing.
-#
-# The lifting-line bridge then interpolates each
-# spanwise point to its own Re.
+# Reynolds numbers: Re = V c / nu varies along the span (chord) and with the
+# flight speed. XFOIL runs only at the fixed lattice values of `re_lattice`
+# (10^(k/8): ..., 75k, 100k, 133k, 178k, ...) that bracket the Re range needed;
+# the lifting-line bridge then interpolates each spanwise point to its own Re
+# (linear in log Re). A polar depends only on airfoil, XFOIL settings and Re,
+# so one set of lattice runs serves every wing and speed with that airfoil.
 
 NU_SEA_LEVEL = 1.46e-5     # kinematic viscosity of air, ISA sea level [m^2/s]
 
@@ -775,23 +776,22 @@ def wing_stations(wing, velocity: float, nu: float = NU_SEA_LEVEL) -> pd.DataFra
     return df.sort_values("y", ignore_index=True)
 
 
-def re_samples(re_needed, n_re: int = 5, re_floor: float = 3e4) -> np.ndarray:
-    """`n_re` log-spaced Reynolds numbers covering min..max of `re_needed`,
-    rounded to 3 significant figures. Values below `re_floor` (tiny tip
-    chords) are raised to it: XFOIL is unreliable there and the solver
-    clamps to the lowest run anyway."""
-    r = np.asarray(re_needed, float)
-    r = np.maximum(r[np.isfinite(r)], re_floor)
+def re_lattice(lo: float, hi: float, per_decade: int = 8, re_floor: float = 3e4) -> np.ndarray:
+    """Reynolds numbers on the fixed log lattice 10^(k / per_decade) (rounded to
+    3 significant figures) that cover lo..hi: from the lattice point at or below
+    lo up to the one at or above hi.
 
-    ## Max and min are extracted from Re number range of the full wing.
-    lo, hi = r.min(), r.max()
-
-    # In case the range is very small, just return the geometric mean (1 value).
-    if hi / lo < 1.05 or n_re < 2:
-        vals = [np.sqrt(lo * hi)]
-    else:
-        vals = np.geomspace(lo, hi, n_re)
-    return np.unique([float(f"{v:.3g}") for v in vals])
+    The points depend only on k, so widening lo..hi only adds points and never
+    moves existing ones: the polar cache keeps hitting when an envelope grows.
+    lo is raised to re_floor first (XFOIL is unreliable below it); a lattice
+    point below re_floor is replaced by re_floor itself."""
+    lo = max(float(lo), re_floor)
+    hi = max(float(hi), lo)
+    k_lo = int(np.floor(np.log10(lo) * per_decade + 1e-9))
+    k_hi = int(np.ceil(np.log10(hi) * per_decade - 1e-9))
+    vals = [float(f"{10 ** (k / per_decade):.3g}") for k in range(k_lo, k_hi + 1)]
+    vals = [max(v, float(re_floor)) for v in vals]
+    return np.unique(vals)
 
 
 def xfoil_settings_for(specs, template: XfoilSettings, margin_below: float

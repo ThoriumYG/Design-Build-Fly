@@ -129,8 +129,8 @@ class LLTGeometry:
 #
 # Two implementations:
 #   * TabulatedSections - one polar table row per control point, filled from
-#                         XFOIL by `xfoil_to_llt.build_sections` (plain numpy,
-#                         no XFOIL import here)
+#                         XFOIL by `aerodynamics.sections_from_polars` (plain
+#                         numpy, no XFOIL import here)
 #   * LinearSections    - cl = a (alpha - alpha_L0); for verification against
 #                         classical results and for quick studies
 
