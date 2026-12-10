@@ -78,10 +78,12 @@ import initializations as init
 from aerodynamics.lifting_line import FlightCondition, LiftingLineSolver, LLTGeometry, TabulatedSections
 from aerodynamics.wing_creation import Wing
 from aerodynamics.xfoil_interface import (PolarDatabase, PolarGrid, XfoilRunner, XfoilSettings,
-                                          re_samples, wing_polars, wing_stations)
+                                          re_samples, wing_airfoils, wing_polars, wing_stations,
+                                          xfoil_settings_for)
 from structure import structures
 
 HERE = Path(__file__).resolve().parent
+ALPHA_SWEEP_STEP = 0.5   # step of the automatic wing alpha sweep [deg]
 
 
 # ============================================================================
@@ -105,9 +107,17 @@ class AeroSettings:
     n_llt_panels: int = 30                   # lifting-line panels (control points)
     n_re: int = 6                            # XFOIL Reynolds numbers per flight speed
     re_floor: float = 3e4                    # lower Re limit for XFOIL (tiny tip chords)
-    alphas_deg: tuple = tuple(np.round(np.arange(-4.0, 17.01, 0.5), 6))  # wing sweep, ascending
+    # Wing angle-of-attack sweep [deg], ascending. None = automatic, relative to
+    # the root airfoil's zero-lift angle: alpha_L0 - 1 ... min(alpha_L0 + 21,
+    # xfoil.alpha_max) in 0.5 steps.
+    alphas_deg: tuple | None = None
+    # XFOIL template: ncrit, alpha_step, alpha_max, panels, iterations. alpha_start
+    # and alpha_min are set per airfoil from its zero-lift angle (xfoil_settings_for).
     xfoil: XfoilSettings = field(default_factory=lambda: XfoilSettings(
         alpha_min=-6, alpha_max=18, alpha_step=0.5, ncrit=init.ncrit))
+    # XFOIL runs down to alpha_L0 - this margin [deg]. None = |wing tip twist| + 1.5
+    # (the sweep starts at alpha_L0 - 1, the tip sits |twist| lower).
+    xfoil_margin_below_L0: float | None = None
     xfoil_workers: int = 4                   # parallel XFOIL processes
     cache_dir: Path | None = HERE / "polar_cache"   # None = memory cache only
     polar_velocity: float = init.v_recon     # speed at which CLCD_polar / CL_max are built [m/s]
@@ -117,9 +127,10 @@ class AeroSettings:
     def __post_init__(self):
         if not self.xfoil_path:
             raise ValueError("AeroSettings.xfoil_path is required")
-        a = np.asarray(self.alphas_deg, float)
-        if len(a) < 3 or np.any(np.diff(a) <= 0):
-            raise ValueError("alphas_deg must be ascending with >= 3 values")
+        if self.alphas_deg is not None:
+            a = np.asarray(self.alphas_deg, float)
+            if len(a) < 3 or np.any(np.diff(a) <= 0):
+                raise ValueError("alphas_deg must be ascending with >= 3 values")
         if not all(isinstance(c, DragComponent) for c in self.cd0_components):
             raise TypeError("cd0_components must contain DragComponent objects")
 
@@ -215,11 +226,13 @@ def sections_from_polars(geom: LLTGeometry, stations: pd.DataFrame,
 
 
 def build_sections(wing, geom: LLTGeometry, db: PolarDatabase, condition: FlightCondition,
-                   n_re: int = 5, re_floor: float = 3e4):
+                   n_re: int = 5, re_floor: float = 3e4,
+                   xfoil_settings: dict[str, XfoilSettings] | None = None):
     """Run (or fetch from cache) XFOIL for the Re range this wing sees at this
-    flight condition and return (TabulatedSections, polars)."""
+    flight condition and return (TabulatedSections, polars).
+    xfoil_settings: {airfoil_key: XfoilSettings} (xfoil_settings_for); None = db default."""
     re_values = re_samples(condition.reynolds(geom.chord), n_re=n_re, re_floor=re_floor)
-    polars = wing_polars(wing, db, re_values)
+    polars = wing_polars(wing, db, re_values, xfoil_settings)
     stations = wing_stations(wing, condition.velocity, condition.nu)
     return sections_from_polars(geom, stations, polars, condition, re_floor), polars
 
@@ -265,6 +278,23 @@ class AeroModel:
         self._db = db
         self.wing = Wing(**wing_args, n_panels=aero_settings.n_wing_panels)
         self.geom = geometry_from_wing(self.wing, n_panels=aero_settings.n_llt_panels)
+
+        # alpha ranges placed around the airfoils' zero-lift angles
+        specs = wing_airfoils(self.wing)
+        root_key = wing_stations(self.wing, 1.0)["airfoil_key"].iloc[0]
+        self.alpha_L0 = specs[root_key].alpha_L0_thin()     # root section [deg]
+        margin = aero_settings.xfoil_margin_below_L0
+        if margin is None:
+            margin = abs(self.wing.tip_twist) + 1.5
+        self.xfoil_settings = xfoil_settings_for(specs, aero_settings.xfoil, margin)
+        if aero_settings.alphas_deg is not None:
+            self.alphas_deg = tuple(aero_settings.alphas_deg)
+        else:
+            start = np.floor((self.alpha_L0 - 1.0) / ALPHA_SWEEP_STEP) * ALPHA_SWEEP_STEP
+            end = min(self.alpha_L0 + 21.0, aero_settings.xfoil.alpha_max)
+            self.alphas_deg = tuple(np.round(
+                np.arange(start, end + 1e-9, ALPHA_SWEEP_STEP), 6))
+
         self._solvers: dict[float, tuple] = {}     # v -> (solver, sections, polars)
         self._sweeps: dict[float, tuple] = {}      # v -> (table, results)
         self._points: dict[tuple, object] = {}     # (v, CL) -> LLTResult
@@ -303,18 +333,19 @@ class AeroModel:
         if key not in self._solvers:
             s = self.settings
             sections, polars = build_sections(self.wing, self.geom, self._db, self.condition(v),
-                                              n_re=s.n_re, re_floor=s.re_floor)
+                                              n_re=s.n_re, re_floor=s.re_floor,
+                                              xfoil_settings=self.xfoil_settings)
             self._solvers[key] = (LiftingLineSolver(self.geom, sections), sections, polars)
         return self._solvers[key]
 
     # --- angle of attack sweep ------------------------------------------------
     def sweep(self, v) -> tuple[pd.DataFrame, list]:
-        """(table, results) over settings.alphas_deg at speed v. Table columns:
+        """(table, results) over self.alphas_deg at speed v. Table columns:
         alpha_deg, CL, CDi, CDp, CD, Cm, e, L/D, lift_N, converged,
         n_out_of_range, valid (= converged and every station inside the polar data)."""
         key = round(float(v), 6)
         if key not in self._sweeps:
-            table, results = self.solver(v).sweep(self.settings.alphas_deg, self.condition(v))
+            table, results = self.solver(v).sweep(self.alphas_deg, self.condition(v))
             table["L/D"] = table["CL"] / table["CD"]
             table["lift_N"] = [r.lift for r in results]
             table["valid"] = table["converged"] & (table["n_out_of_range"] == 0)

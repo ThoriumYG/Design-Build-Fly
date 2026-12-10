@@ -141,6 +141,7 @@ class SectionCoefficients:
     cm: np.ndarray              # (N,) about the quarter chord
     dcl_dalpha: np.ndarray      # (N,) [1/rad], used for the Newton Jacobian
     in_range: np.ndarray        # (N,) bool, False -> alpha outside the polar data
+    above_range: Optional[np.ndarray] = None  # (N,) bool, True -> above the data (stall side)
 
 
 class SectionModel(Protocol):
@@ -264,6 +265,7 @@ class TabulatedSections:
             cm=interp(self.cm),
             dcl_dalpha=dcl_dalpha,
             in_range=in_range,
+            above_range=alpha > self.alpha_hi + tol,
         )
 
 
@@ -281,7 +283,7 @@ class LinearSections:
         a = np.asarray(alpha_eff_rad, float)
         return SectionCoefficients(self.cl_alpha * (a - self.alpha_L0), self.cd0.copy(),
                                    self.cm0.copy(), self.cl_alpha.copy(),
-                                   np.ones(self.n, bool))
+                                   np.ones(self.n, bool), np.zeros(self.n, bool))
 
 
 def _valid_run(ok_row, i0):
@@ -516,8 +518,14 @@ class LiftingLineSolver:
             msgs.append(f"not converged: residual {err:.2e} after {it} iterations")
         n_out = int((~sc.in_range).sum())
         if n_out:
-            msgs.append(f"{n_out}/{g.n} control points outside the polar data "
-                        f"(cl held at the last converged value; likely stalled)")
+            n_above = n_out if sc.above_range is None else int(sc.above_range.sum())
+            n_below = n_out - n_above
+            if n_above:
+                msgs.append(f"{n_above}/{g.n} control points above the polar data "
+                            f"(cl held at the last converged value; likely stalled)")
+            if n_below:
+                msgs.append(f"{n_below}/{g.n} control points below the polar data "
+                            f"(missing low-alpha XFOIL data; cl held at the lowest value)")
         return LLTResult(alpha_deg, cond, g, G, w, np.degrees(a_i),
                          np.degrees(alpha_geo - a_i), sc, float(CL), float(CDi), float(CDp),
                          float(Cm), float(e), converged, it, err, method, msgs)
