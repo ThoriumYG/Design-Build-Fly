@@ -44,8 +44,8 @@ import initializations as init
 def max_thrust(design_variables):
     """Thrust at full throttle, standing still (v = 0)  [N].
     Used by: Performance (take-off at full thrust, climb + 25 m/s checks).
-    Status: PLACEHOLDER (12 N). Later: propeller_thrust() at max rpm."""
-    return 12.0
+    Status: PLACEHOLDER (10.6 N). Later: propeller_thrust() at max rpm."""
+    return 10.6
 
 
 def battery_power_over_thrust(design_variables, T, v):
