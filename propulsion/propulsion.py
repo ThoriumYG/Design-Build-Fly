@@ -34,8 +34,10 @@ init.motors, init.batteries). Units: SI (N, m/s, W, V, A, rad/s).
 """
 
 import math
-
+from scipy.optimize import brentq
 import initializations as init
+import numpy as np
+import pandas as pd
 
 
 # ============================================================================
@@ -44,8 +46,26 @@ import initializations as init
 def max_thrust(design_variables):
     """Thrust at full throttle, standing still (v = 0)  [N].
     Used by: Performance (take-off at full thrust, climb + 25 m/s checks).
-    Status: PLACEHOLDER (10.6 N). Later: propeller_thrust() at max rpm."""
-    return 10.6
+    Status: Updated by propulsion team on 08.12.2026. Later: propeller_thrust() at max rpm."""
+    battery = design_variables["battery"] # 3S_2200_20C
+    motor = design_variables["motor"] # A30-28S
+    propeller = design_variables["propeller"] # APC_9x6
+    
+    ESC_theta = 1.0
+    C_t_max = 0.115 # Thrust coefficient value at J=0 for max_rpm
+    C_p_max = 0.05
+
+    s, Q_battery, C_rate, battery_mass, battery_price = init.batteries[battery] # (3, 7920.0, 20, 0.167, 23.0)
+    motor_mass, motor_price, K_v, R_i, I0 = init.motors[motor] # (0.083, 76.0, 1140, 0.068, 1.1)
+    propeller_diameter_m, _, propeller_mass, propeller_price = init.propellers[propeller] # (9 * 0.0254, 6.0 * 0.0254, 0.019, 4.0)
+    
+    I_battery = brentq(power_balance, 1.3, 60.0, args = (ESC_theta, K_v, R_i, I0, C_t_max, C_p_max, propeller_diameter_m, Q_battery, C_rate, s)) # Real stable current 
+    
+    U_esc, I_esc, U_bat, eta_esc, P_esc = battery_to_ESC(I_battery, ESC_theta, Q_battery, C_rate, s) 
+    max_rpm = max_rpm_calculation(K_v, U_esc, I_esc, R_i)
+    
+    T_max = propeller_thrust(C_t_max, max_rpm, propeller_diameter_m)
+    return T_max
 
 
 def battery_power_over_thrust(design_variables, T, v):
@@ -53,7 +73,36 @@ def battery_power_over_thrust(design_variables, T, v):
     v [m/s]. Returns float [W]. Used by: Performance in every phase.
     Status: PLACEHOLDER P = T v / 0.55 (constant efficiency).
     Later: solve the chain propeller -> motor -> ESC for this T and v."""
-    powertrain_efficiency_placeholder = 0.55  # Miro note: constant for now (lecture 50-70 %)
+    XLSX = "APC_9x7.5_CT_CP_to_10000RPM.xlsx"
+    D = 0.2286      # propeller diameter [m] (9 in)
+    RHO = 1.225     # air density [kg/m^3]
+
+    # 1) Read static C_T / C_P table (2000 ... 10000 RPM, step 500)
+    df = pd.read_excel(XLSX, sheet_name="Static_Extrapolated", nrows=17)
+    rpm_tab = df["RPM [1/min]"].to_numpy()
+    ct_tab = df["C_T fit [-]"].to_numpy()
+    cp_tab = df["C_P fit [-]"].to_numpy()
+
+    # 2) Our RPM interval: 2000 ... 10000
+    rpm = np.arange(2000, 10001, 100)
+
+    # 3) Interpolate C_T, C_P at each RPM
+    ct = np.interp(rpm, rpm_tab, ct_tab)
+    cp = np.interp(rpm, rpm_tab, cp_tab)
+
+    # 4) Thrust, power, torque (static, V = 0)
+    
+    n = rpm / 60.0                      # [rev/s]
+    J= v * 60 / (n*D)                  # Find J 
+    T = ct * RHO * n*2 * D*4          # thrust [N]
+    P = cp * RHO * n*3 * D*5          # shaft power [W]
+    Q = P / (2 * np.pi * n)             # torque [N*m]
+
+    eta_prop = ct * J / cp
+
+    powertrain_efficiency_placeholder = 0.60  # Miro note: constant for now (lecture 50-70 %)
+    # Add motor efficiency
+    # Add ESC efficiency
     return T * v / powertrain_efficiency_placeholder
 
 
@@ -114,8 +163,9 @@ def propeller_coefficients(propeller_name, J):
 
 
 def propeller_thrust(CT, n, D, rho=init.rho):
-    """T = CT * rho * n^2 * D^4  [N]."""
-    return CT * rho * n**2 * D**4
+    """T = CT * rho * (n / 60)^2 * D^4  [N]."""
+    Thrust = CT * rho * (n/60)**2 * D**4
+    return Thrust
 
 
 def propeller_torque(CP, n, D, rho=init.rho):
@@ -152,3 +202,44 @@ def battery_voltage(battery_data, I):
     s, Q, C = battery_data[0], battery_data[1], battery_data[2]
     R_i_cell = (init.k_Ri_1 * C + init.k_Ri_2) / (C * Q / 3600)
     return s * (init.U0_cell - R_i_cell * I)
+
+
+def battery_to_ESC(I_battery, theta_ESC, Q, C, s=3):
+    U0 = s * 3.7  # Starting voltage of the battery
+    Q_Ah = Q / 3600 # Q here is assumed to be in [Ah, not As, like in the input]
+    R_internal_cell = (3.367e-3*C + 0.4097)/(C*Q_Ah) # Q here is assumed to be in [Ah, not As, like in the input]. Used from propulsion slides.
+    R_batt = s * R_internal_cell  # Total resistance of the battery
+
+    # Battery voltage under load
+    U_battery = U0 - I_battery * R_batt
+    if U_battery <= 0:
+        raise ValueError("Battery voltage collapsed under excessive current")
+    P_battery = U_battery * I_battery
+
+    # outputs
+    eta_ESC = 0.75 + 0.2 * theta_ESC
+    U_ESC_out = theta_ESC * U_battery
+    P_ESC_out = P_battery * eta_ESC
+    I_ESC_out = P_ESC_out / U_ESC_out
+
+    return U_ESC_out, I_ESC_out, U_battery, eta_ESC, P_ESC_out
+
+
+def max_rpm_calculation(K_v, U_ESC_out, I_ESC_out, R_i):
+    #Every motor has its limit number of rotations, calculated by K_v * U_ESC_out. U_ESC_out depends on the current required for the propeller
+    RPM_max_real = K_v * (U_ESC_out - I_ESC_out * R_i) # Max RPM with propeller installed, that required the current I
+    return RPM_max_real
+
+
+def propeller_power(Cp, n, D, rho=init.rho):
+    """Q = CP * rho * (n/60)^3 * D^5"""
+    Power = Cp * rho * (n/60)**3 * D**5
+    return Power
+
+
+def power_balance(I_battery, theta_ESC, K_v, R_m, I_idle, C_t, C_p, diameter_of_propeller_m, Q, C, s):
+    U_esc, I_esc, U_bat, eta_esc, P_esc = battery_to_ESC(I_battery, theta_ESC, Q, C, s) # 1 stays for full throttle
+    max_rpm = max_rpm_calculation(K_v, U_esc, I_esc, R_m)
+    P_prop = propeller_power(C_p, max_rpm, diameter_of_propeller_m)
+    P_shaft = (U_esc - I_esc * R_m) * (I_esc - I_idle)
+    return P_shaft - P_prop 
