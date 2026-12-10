@@ -57,8 +57,8 @@ BASELINE_DESIGN = {
     "wing_NACA": "2410",  # NACA 4-digit airfoil (text)
     # --- components (Propulsion) ---
     "battery": "3S_2200_20C",  # key of init.batteries (text)
-    "motor": "A30-22S",  # key of init.motors (text)
-    "propeller": "APC_9x6",  # key of init.propellers (text)
+    "motor": "A30-16M",  # key of init.motors (text)
+    "propeller": "APC_9x7.5",  # key of init.propellers (text)
     # --- landing gear (bought parts, cost in propulsion.total_component_cost) ---
     "main_gear": "190x95",  # key of init.main_gears (text)
     "n_wheels": 3,  # wheels 63 mm x 12 mm: 2 main + 1 nose [-]
@@ -83,8 +83,8 @@ BASELINE_DESIGN = {
     "wing_NACA": "2410",  # NACA 4-digit airfoil (text)
     # --- components (Propulsion) ---
     "battery": "3S_2200_20C",  # key of init.batteries (text)
-    "motor": "A30-22S",  # key of init.motors (text)
-    "propeller": "APC_9x6",  # key of init.propellers (text)
+    "motor": "A30-16M",  # key of init.motors (text)
+    "propeller": "APC_9x7.5",  # key of init.propellers (text)
     # --- landing gear (bought parts, cost in propulsion.total_component_cost) ---
     "main_gear": "190x95",  # key of init.main_gears (text)
     "n_wheels": 3,  # wheels 63 mm x 12 mm: 2 main + 1 nose [-]
