@@ -483,50 +483,22 @@ def NP_position(design_variables):
 
 def static_margin(design_variables):
     """Static margin [-] (0.18 = 18 %). RFP: must be >= 0.18.
-    SM = (x_NP - x_CG) / c_mac, with x_CG from Structures."""
-    planform = wing_planform(design_variables)
-    c_mac = mean_aerodynamic_chord(planform["wing_inner_chord"], planform["wing_taper_ratio"])
+    SM = (x_NP - x_CG) / c_mac, with x_CG from Structures and c_mac of the
+    actual (elliptic-tapered) planform from the lifting-line geometry."""
+    c_mac = get_model(design_variables).mac
     return (NP_position(design_variables) - structures.CG_position(design_variables)) / c_mac
 
 
 # ============================================================================
 # PART B - CALCULATION STEPS (equations from the lecture / textbook)
 # ============================================================================
-# --- step 1: preliminary estimations -----------------------------------------
-def reynolds_number(v, chord, nu=init.nu):
-    """Re = v * c / nu  [-]. Needed to pick the right airfoil polar."""
-    return v * chord / nu
+# Geometry (S, AR, MAC), Reynolds numbers, section polars and the wing sweep
+# all come from the AeroModel: get_model(dv).S / .AR / .mac / .polars(v) / .sweep(v)
 
-
+# --- step 1: lift -------------------------------------------------------------
 def required_lift_coefficient(m, S, v, rho=init.rho, load_factor=1.0):
     """CL needed to carry n * m * g:  CL = 2 n m g / (rho v^2 S)  [-]."""
     return 2.0 * load_factor * m * init.g / (rho * v**2 * S)
-
-
-# --- step 2: geometry --------------------------------------------------------
-def aspect_ratio(span, S):
-    """AR = b^2 / S  [-]."""
-    return span**2 / S
-
-
-def mean_aerodynamic_chord(c_root, taper):
-    """c_mac of a trapezoidal wing = 2/3 c_root (1 + l + l^2)/(1 + l)  [m]."""
-    return 2.0 / 3.0 * c_root * (1 + taper + taper**2) / (1 + taper)
-# MUST IMPLEMENT NEW MEHOD FOR ELLIPICAL WING GEOMETRIES
-
-# --- step 3: airfoil (2D, XFOIL) ----------------------------------------------
-def airfoil_polar(naca, reynolds):
-    """2D airfoil polar (alpha, cl, cd, cm) from XFOIL.
-    RFP: ncrit = 7 (init.ncrit). NACA 4-digit for the wing,
-    symmetric NACA 4-digit for the tail.  TODO."""
-    raise NotImplementedError("Aerodynamics: XFOIL airfoil polar")
-
-
-# --- step 4: wing (3D, nonlinear lifting line) ---------------------------------
-def wing_polar(design_variables):
-    """Wing sweep at AeroSettings.polar_velocity: DataFrame with alpha_deg, CL,
-    CDi, CDp, CD, Cm, e, L/D, lift_N, valid, ... (see AeroModel.sweep)."""
-    return get_model(design_variables).sweep(settings().polar_velocity)[0]
 
 
 def lift_distribution(design_variables, v):
@@ -538,12 +510,7 @@ def lift_distribution(design_variables, v):
     return model.lift_distribution(v, CL)
 
 
-# --- step 5: drag -------------------------------------------------------------
-def induced_drag_coefficient(CL, AR, e=0.80):
-    """CD_i = CL^2 / (pi * e * AR)  [-]. e = Oswald factor (XFLR5 or ~0.8)."""
-    return CL**2 / (math.pi * e * AR)
-
-
+# --- step 2: drag -------------------------------------------------------------
 def cd0_breakdown(design_variables) -> dict:
     """{name: CD0} of the optional DragComponent's (referenced to wing area)."""
     model = get_model(design_variables)
@@ -563,7 +530,7 @@ def aircraft_polar(design_variables):
     return CL, CD_wing + zero_lift_drag_coefficient(design_variables)
 
 
-# --- step 6: stability ---------------------------------------------------------
+# --- step 3: stall --------------------------------------------------------------
 def stall_speed(m, S, CL_max_value, rho=init.rho):
     """v_stall = sqrt(2 m g / (rho S CL_max))  [m/s]. RFP formula for f_stall."""
     return math.sqrt(2.0 * m * init.g / (rho * S * CL_max_value))
