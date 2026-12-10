@@ -12,7 +12,12 @@ Why a score is high or low (score = f_TO * f_stall * 200 * T_mission / cost_AC):
   - T_mission       longer recon time -> higher score
   - cost_AC         printing + printing penalty (> 30 h) + bought components
   - f_stall, f_to   knockdown factors (v_stall > 9.5 m/s, d_TO > 45 m)
-  - status          why a design failed (structure, take-off, max speed, ...)
+  - status          why a design failed (structure, take-off, max speed,
+                    aerodynamics, ...)
+
+A design whose aerodynamics cannot be computed (e.g. no converged lifting-line
+point because XFOIL did not converge for a small tip chord) gets score 0 and
+the error in "status", so a sweep or an optimisation keeps running.
 """
 
 import contextlib
@@ -46,12 +51,16 @@ def evaluate_design(dv):
     cost_ac = aircraft_cost(dv)
 
     S = aerodynamics.wing_area(dv)
-    CL_max = aerodynamics.CL_max(dv)
-    v_stall = aerodynamics.stall_speed(structure.mass, S, CL_max)
+    try:
+        CL_max = aerodynamics.CL_max(dv)
+        v_stall = aerodynamics.stall_speed(structure.mass, S, CL_max)
 
-    out = io.StringIO()  # keep mission_sim's messages to explain failures
-    with contextlib.redirect_stdout(out):
-        t_mission, d_to = msim.mission_sim(dv, verbose=True)
+        out = io.StringIO()  # keep mission_sim's messages to explain failures
+        with contextlib.redirect_stdout(out):
+            t_mission, d_to = msim.mission_sim(dv, verbose=True)
+    except (RuntimeError, ValueError) as err:  # aerodynamics could not be computed
+        return _failed_result(structure, S, dv, cost_printing, cost_penalty,
+                              cost_components, cost_ac, f"aerodynamics failed: {err}")
     status = ""
     if t_mission <= 0 or np.isinf(d_to):
         lines = [line for line in out.getvalue().splitlines() if line.strip()]
@@ -70,6 +79,20 @@ def evaluate_design(dv):
         "T_mission": t_mission, "d_to": d_to, "f_stall": f_stall, "f_to": f_to,
         "P_mission": p_mission, "score": calc_score(t_mission, cost_ac, v_stall, d_to),
         "status": status,
+    }
+
+
+def _failed_result(structure, S, dv, cost_printing, cost_penalty, cost_components,
+                   cost_ac, status):
+    """Result of a design whose aerodynamics failed: score 0, aero values NaN."""
+    nan = float("nan")
+    return {
+        "mass": structure.mass, "S": S, "AR": dv["wing_span"] ** 2 / S,
+        "CL_max": nan, "v_stall": nan, "print_time_h": structure.print_time / 3600,
+        "cost_printing": cost_printing, "cost_penalty": cost_penalty,
+        "cost_components": cost_components, "cost_AC": cost_ac,
+        "T_mission": 0.0, "d_to": nan, "f_stall": 0.0, "f_to": 0.0,
+        "P_mission": 0.0, "score": 0.0, "status": status,
     }
 
 

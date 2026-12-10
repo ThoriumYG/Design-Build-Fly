@@ -48,10 +48,10 @@ BASELINE_DESIGN = {
     "max_velocity": 25.0,  # highest level-flight speed [m/s]; RFP: >= 25
     # --- wing (Aerodynamics) = the arguments of wing_creation.Wing ---
     # wing area, aspect ratio and MAC are results: aerodynamics.wing_area(dv), ...
-    "wing_root_chord": 0.20,  # chord at the wing root [m]
+    "wing_root_chord": 0.19,  # chord at the wing root [m]
     "wing_span": 2.0,  # tip to tip [m]; RFP: <= 2.0
-    "wing_taper_ratio": 0.2,  # tip chord / root chord [-]
-    "wing_ellipticity": 1.75,  # planform exponent [-]; 1 = straight taper, 2 = ellipse
+    "wing_taper_ratio": 0.3875,  # tip chord / root chord [-]
+    "wing_ellipticity": 1.625,  # planform exponent [-]; 1 = straight taper, 2 = ellipse
     "wing_tip_twist": -3.0,  # tip twist, negative = washout [deg]; RFP: <= -1 deg
     "wing_spar_position": 25.0,  # spar position [% chord]
     "wing_NACA": "4408",  # NACA 4-digit airfoil (text)
