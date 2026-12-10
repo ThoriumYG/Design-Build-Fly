@@ -28,7 +28,7 @@ def root_chord_analysis(root_chords=None, base_design_variables=None, verbose=Fa
     evaluate_design() dicts (one per value, with all indicators).
     """
     if root_chords is None:
-        root_chords = np.round(np.arange(0.15, 0.35 + 1e-9, 0.01), 2)  # 0.15 ... 0.35 m in 0.01 m steps
+        root_chords = np.round(np.arange(0.15, 0.30 + 1e-9, 0.01), 2)  # 0.15 ... 0.35 m in 0.01 m steps
     if base_design_variables is None:
         base_design_variables = BASELINE_DESIGN
 
