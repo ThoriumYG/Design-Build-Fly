@@ -60,7 +60,7 @@ BASELINE_DESIGN = {
 }
 
 AERO_SETTINGS = AeroSettings(
-    xfoil_path=os.environ.get("XFOIL_PATH", r"C:\xfoil\xfoil.exe"),  # XFOIL executable
+    xfoil_path=os.environ.get("XFOIL_PATH", r"C:\Users\nikov\Desktop\Studies\Master\Softwares\XFOIL6.99 (1)\xfoil.exe"),  # XFOIL executable
     n_wing_panels=20,  # stations of the wing table (wing_creation.Wing)
     n_llt_panels=30,  # lifting-line panels
     n_re=6,  # XFOIL Reynolds numbers per flight speed

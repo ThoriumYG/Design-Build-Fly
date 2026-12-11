@@ -14,6 +14,8 @@ import pandas as pd
 import initializations as init
 from aerodynamics.aerodynamics import WING_KEYS, wing_kwargs
 from aerodynamics.aircraft_analysis import AircraftEvaluation, evaluate_aircraft
+from aerodynamics.glide_analysis import MODEL_ID as GLIDE_MODEL_ID
+from aerodynamics.glide_analysis import evaluate_aircraft_glide
 from aerodynamics.tail_sizing_analysis import (
     SENSITIVITIES,
     TailAssumptionSource,
@@ -33,17 +35,45 @@ CONFIGURATIONS = {
         "additional_drag_area_m2": 0.0,  # Zero for comparison with the wing-only demo.
         "velocities_mps": (8.0, 12.0, 20.0),
     },
-    "shorter-wing": {
-        "design_variables": {**BASELINE_DESIGN, "wing_span": 1.8},  # Example wing change [m].
-        "mass_kg": 2.2,
-        "additional_drag_area_m2": 0.012,  # Illustrative non-wing drag area [m^2].
-        "velocities_mps": (8.0, 12.0, 20.0),
+    "custom-design": {
+    "design_variables": {
+        # --- Flight parameters ---
+        "cruise_speed": np.arange(11, 26),  # [m/s]
+        "max_velocity": 25.0,              # [m/s]
+
+        # --- Wing geometry ---
+        "wing_root_chord": 0.25,           # [m]
+        "wing_span": 1.8,                  # [m]
+        "wing_taper_ratio": 0.3,           # [-]
+        "wing_ellipticity": 1.5,           # 1 = straight, 2 = elliptical
+        "wing_tip_twist": -3.0,            # [deg], negative = washout
+        "wing_spar_position": 25.0,        # [% chord]
+        "wing_NACA": "2410",               # NACA airfoil designation
+
+        # --- Propulsion ---
+        "battery": "3S_2200_20C",
+        "motor": "A30-22S",
+        "propeller": "APC_9x6",
+    },
+
+    # --- Aircraft assumptions ---
+    "mass_kg": 1.9464,                        # Total aircraft mass [kg]
+    "additional_drag_area_m2": 0.012,      # Non-wing equivalent drag area [m^2]
+
+    # --- Aerodynamic evaluation ---
+    "velocities_mps": tuple(range(8, 26)),
     },
 }
 
 # Set an absolute executable path here or leave None to use AERO_SETTINGS.
 # The command-line --xfoil option takes precedence.
 XFOIL_EXECUTABLE = None
+
+
+# Optional glide study. Enable here or pass --glide-study. The study reuses
+# each configuration's velocities_mps. For an exploratory glide sweep, set
+# that input to tuple(range(8, 26)) and refine around the sampled optima.
+GLIDE_STUDY_ENABLED = False
 
 
 # Optional preliminary V-tail study. Enable here or pass --tail-study.
@@ -481,31 +511,111 @@ def plot_tail_comparison(studies):
     return fig
 
 
-def _export_tail_studies(destination, tail_studies, settings):
-    configurations = {}
-    for name, study in tail_studies.items():
-        wing_args = wing_kwargs(CONFIGURATIONS[name]["design_variables"])
-        configurations[name] = {
-            **asdict(study),
-            "wing_design_variables": {key: wing_args[arg] for key, arg in WING_KEYS.items()},
-        }
-    payload = {
-        "model_id": "dbf.preliminary_v_tail.longitudinal.v1",
-        "schema_version": 2,
-        "aerodynamic_solver_settings": {
-            "xfoil_path": str(settings.xfoil_path),
-            "xfoil_workers": settings.xfoil_workers,
-            "cache_dir": str(settings.cache_dir) if settings.cache_dir is not None else None,
-            "xfoil": asdict(settings.xfoil),
-            "n_wing_panels": settings.n_wing_panels,
-            "n_llt_panels": settings.n_llt_panels,
-            "n_re": settings.n_re,
-            "re_floor": settings.re_floor,
-            "alphas_deg": settings.alphas_deg,
-        },
-        "configurations": configurations,
+def report_glide_studies(studies):
+    """Report sampled optima, coverage, and a level-flight-power cross-check."""
+    print("\nPreliminary steady unpowered glide. Sink rate is positive downward.")
+    print("Force equilibrium only. Trim and control authority remain unevaluated.")
+    rows = []
+    for name, references in studies.items():
+        for evaluation in references.values():
+            description = f"{name} / {evaluation.inputs.label}"
+            speeds = [p.true_airspeed_mps for p in evaluation.points]
+            if not speeds:
+                print(f"  {description}: no evaluated speeds")
+                continue
+            inputs = evaluation.inputs
+            print(f"  {description}: {inputs.mass_kg:g} kg, "
+                  f"additional drag area {_number(inputs.additional_drag_area_m2)} m^2, "
+                  f"{min(speeds):g} to {max(speeds):g} m/s ({len(speeds)} speeds)")
+            for label, optimum in (("Best glide ratio [-]", evaluation.best_glide),
+                                   ("Minimum downward sink [m/s]", evaluation.minimum_sink)):
+                rows.append({
+                    "Reference": description, "Sampled optimum": label,
+                    "Value": _number(optimum.value if optimum else None),
+                    "V [m/s]": _number(optimum.true_airspeed_mps if optimum else None, 2),
+                    "Coverage": optimum.coverage.replace("_", " ") if optimum else "unavailable",
+                })
+                if optimum and len(optimum.tied_speeds_mps) > 1:
+                    print(f"    {label} tied at {optimum.tied_speeds_mps} m/s")
+            for point in evaluation.points:
+                if not point.equilibrium_valid:
+                    print(f"    {point.true_airspeed_mps:g} m/s: {point.status}. {point.detail}")
+            paired = [p for p in evaluation.points
+                      if p.equilibrium_valid and p.shallow_sink_rate_mps is not None]
+            if paired:
+                delta = max(abs(p.performance.sink_rate_mps - p.shallow_sink_rate_mps)
+                            for p in paired)
+                print(f"    Max |exact sink - level-flight power / weight|: {delta:.5f} m/s "
+                      f"across {len(paired)} paired points")
+    if rows:
+        print(pd.DataFrame(rows).to_string(index=False))
+
+
+def plot_glide_comparison(studies):
+    """Plot generic glide evaluations with explicit gaps at unavailable speeds."""
+    import matplotlib.pyplot as plt
+    from matplotlib.lines import Line2D
+
+    colors = dict(zip(studies, cycle(plt.rcParams["axes.prop_cycle"].by_key()["color"])))
+    figures = {}
+    for filename, metric, optimum_field, y_label, title in (
+        ("glide_ratio", "glide_ratio", "best_glide", "Glide ratio [-]", "Glide ratio"),
+        ("sink_polar", "sink_rate_mps", "minimum_sink", "Sink rate [m/s], positive downward",
+         "Sink polar"),
+    ):
+        fig, ax = plt.subplots(figsize=(10, 5), layout="constrained")
+        _label(ax, "True airspeed [m/s]", y_label, title)
+        handles, styles = [], {}
+        series = [(name, ref, evaluation) for name, refs in studies.items()
+                  for ref, evaluation in refs.items()]
+        for index, (name, ref, evaluation) in enumerate(series):
+            color = colors[name]
+            style = styles.setdefault(ref, ("-", "--", "-.", ":")[len(styles) % 4])
+            x = [p.true_airspeed_mps for p in evaluation.points]
+            y = [getattr(p.performance, metric) if p.equilibrium_valid else float("nan")
+                 for p in evaluation.points]
+            ax.plot(x, y, marker=".", linestyle=style, color=color)
+            optimum = getattr(evaluation, optimum_field)
+            if optimum is not None:
+                ax.plot(optimum.true_airspeed_mps, optimum.value, "*", color=color, ms=11)
+            missing = [p.true_airspeed_mps for p in evaluation.points if not p.equilibrium_valid]
+            if missing:
+                _mark_unavailable(ax, missing, color, _marker_height(index, len(series)))
+        # Color identifies configuration. Line style identifies the data provider/reference.
+        handles.extend(Line2D([], [], color=color, label=name) for name, color in colors.items())
+        labels = {ref: evaluation.inputs.label for _, ref, evaluation in series}
+        handles.extend(Line2D([], [], color="0.35", linestyle=style, label=labels[ref])
+                       for ref, style in styles.items())
+        handles.extend([
+            Line2D([], [], color="0.35", marker="*", linestyle="none", label="Sampled optimum"),
+            Line2D([], [], color="0.35", marker="x", linestyle="none",
+                   label="Unavailable at lower edge"),
+        ])
+        ax.legend(handles=handles, fontsize="small")
+        figures[filename] = fig
+    return figures
+
+
+def _wing_design_for_export(name):
+    wing_args = wing_kwargs(CONFIGURATIONS[name]["design_variables"])
+    return {key: wing_args[arg] for key, arg in WING_KEYS.items()}
+
+
+def _solver_settings_for_export(settings):
+    return {
+        "xfoil_path": str(settings.xfoil_path),
+        "xfoil_workers": settings.xfoil_workers,
+        "cache_dir": str(settings.cache_dir) if settings.cache_dir is not None else None,
+        "xfoil": asdict(settings.xfoil),
+        "n_wing_panels": settings.n_wing_panels,
+        "n_llt_panels": settings.n_llt_panels,
+        "n_re": settings.n_re,
+        "re_floor": settings.re_floor,
+        "alphas_deg": settings.alphas_deg,
     }
 
+
+def _write_study_json(destination, payload):
     def json_value(value):
         if isinstance(value, np.generic):
             return value.item()
@@ -517,6 +627,33 @@ def _export_tail_studies(destination, tail_studies, settings):
     )
 
 
+def _export_tail_studies(destination, tail_studies, settings):
+    _write_study_json(destination, {
+        "model_id": "dbf.preliminary_v_tail.longitudinal.v1",
+        "schema_version": 2,
+        "aerodynamic_solver_settings": _solver_settings_for_export(settings),
+        "configurations": {
+            name: {**asdict(study), "wing_design_variables": _wing_design_for_export(name)}
+            for name, study in tail_studies.items()
+        },
+    })
+
+
+def _export_glide_studies(destination, glide_studies, settings):
+    _write_study_json(destination, {
+        "model_id": GLIDE_MODEL_ID,
+        "schema_version": 1,
+        "aerodynamic_solver_settings": _solver_settings_for_export(settings),
+        "configurations": {
+            name: {
+                "wing_design_variables": _wing_design_for_export(name),
+                "references": {ref: asdict(evaluation) for ref, evaluation in references.items()},
+            }
+            for name, references in glide_studies.items()
+        },
+    })
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", nargs="+", choices=CONFIGURATIONS, metavar="NAME",
@@ -525,8 +662,10 @@ def main(argv=None):
     parser.add_argument("--no-plot", action="store_true", help="skip opening plot windows")
     parser.add_argument("--tail-study", action=argparse.BooleanOptionalAction,
                         default=TAIL_STUDY_ENABLED, help="run preliminary V-tail sizing")
+    parser.add_argument("--glide-study", action=argparse.BooleanOptionalAction,
+                        default=GLIDE_STUDY_ENABLED, help="run preliminary unpowered glide")
     parser.add_argument("--save-plots", type=Path, metavar="DIRECTORY",
-                        help="save PNGs and tail study JSON when sizing is enabled")
+                        help="save PNGs and JSON for enabled tail and glide studies")
     args = parser.parse_args(argv)
     xfoil = args.xfoil or XFOIL_EXECUTABLE or AERO_SETTINGS.xfoil_path
     settings = replace(AERO_SETTINGS, xfoil_path=xfoil)
@@ -562,12 +701,22 @@ def main(argv=None):
                 parser.error(f"{name} tail study: {exc}")
         report_tail_studies(tail_studies)
 
+    glide_studies = {}
+    if args.glide_study:
+        glide_studies = {
+            name: evaluate_aircraft_glide(name, aircraft, rho_kg_m3=init.rho, g_mps2=init.g)
+            for name, aircraft in studies.items()
+        }
+        report_glide_studies(glide_studies)
+
     if args.save_plots or not args.no_plot:
         import matplotlib.pyplot as plt
 
         figures = plot_comparison(studies)
         if any(study.sensitivities for study in tail_studies.values()):
             figures["tail_sensitivities"] = plot_tail_comparison(tail_studies)
+        if glide_studies:
+            figures.update(plot_glide_comparison(glide_studies))
         if args.save_plots:
             try:
                 args.save_plots.mkdir(parents=True, exist_ok=True)
@@ -577,6 +726,10 @@ def main(argv=None):
                     destination = args.save_plots / "tail_sizing_cases.json"
                     _export_tail_studies(destination, tail_studies, settings)
                     print(f"Saved tail sizing cases to {destination}")
+                if glide_studies:
+                    destination = args.save_plots / "glide_results.json"
+                    _export_glide_studies(destination, glide_studies, settings)
+                    print(f"Saved glide results to {destination}")
             except OSError as exc:
                 parser.error(f"Could not save figures: {exc}")
             print(f"Saved {len(figures)} figures to {args.save_plots}")

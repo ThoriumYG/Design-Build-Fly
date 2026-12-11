@@ -200,6 +200,13 @@ def test_cli_overrides_plot_and_export(aircraft, monkeypatch, tmp_path):
     import matplotlib
 
     matplotlib.use("Agg", force=True)
+    baseline = cli.CONFIGURATIONS["baseline"]
+    monkeypatch.setattr(cli, "CONFIGURATIONS", {
+        "baseline": baseline,
+        "shorter-wing": {
+            **baseline, "design_variables": {**baseline["design_variables"], "wing_span": 1.8},
+        },
+    })
     monkeypatch.setattr(cli, "evaluate_aircraft", lambda **_: aircraft)
     monkeypatch.setattr(cli, "report", lambda *_: None)
     monkeypatch.setattr(cli, "plot_comparison", lambda _: {})
