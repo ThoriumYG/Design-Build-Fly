@@ -1,1 +1,17 @@
-Please add the link and directly below, state briefly what you used (on which pages of the document)
+Please add the link of the sources you used for this project and directly below, state briefly what exactly you used (on which pages of the document), or generally what the source is about.
+
+[1] https://ocw.mit.edu/courses/16-333-aircraft-stability-and-control-fall-2004/99dac83da0ad7eb8906ebac40e9e6ae1_lecture_2.pdf
+[2] https://control.asu.edu/Classes/MMAE441/Aircraft/441Lecture6.pdf
+Stability
+
+[3] https://ocw.mit.edu/courses/16-01-unified-engineering-i-ii-iii-iv-fall-2005-spring-2006/ffbff8a4985ee6ea819afb90c40834e3_spl8.pdf
+Tail plane design in context of model aircraft
+
+[4] https://www.fzt.haw-hamburg.de/pers/Scholz/HOOU/AircraftDesign_11_EmpennageSizing.pdf
+Average downwash angle p. 22, tail sizing
+
+[5] https://aero.us.es/adesign/Slides/Extra/Stability/Design_Tail/Chapter%206.%20Tail%20Design.pdf
+Very detailed description of the tail selection process
+
+[6] https://ocw.tudelft.nl/wp-content/uploads/Hand-out-Stability_01.pdf
+Horizontal tail sizing; moment balance

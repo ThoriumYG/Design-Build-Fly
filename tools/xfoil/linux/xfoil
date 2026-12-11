@@ -1,0 +1,4 @@
+#!/usr/bin/env sh
+# Run the bundled XFOIL 6.99 Windows executable through Wine on Linux.
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec wine "$SCRIPT_DIR/../windows/xfoil.exe" "$@"

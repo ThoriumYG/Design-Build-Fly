@@ -36,8 +36,9 @@ The aerodynamics runs XFOIL 6.99 to get the airfoil polars. The executable is ch
 	- Windows (PowerShell, only to use another copy): `setx XFOIL_PATH "C:\path\to\xfoil.exe"`
 	  and restart the terminal / VS Code.
 
-Computed polars are cached in `aerodynamics/polar_cache/` (not committed). Delete that folder
-after changing the XFOIL version or settings.
+Computed polars are cached in `aerodynamics/polar_cache/` (not committed). Changed XFOIL
+settings get a new cache folder automatically; delete the whole folder after changing the XFOIL
+version, or to clear out old folders.
 
 ### Lowercase folder names (Windows / macOS users)
 

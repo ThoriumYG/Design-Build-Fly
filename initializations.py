@@ -149,11 +149,11 @@ propellers = {
 # (KV, R_i, I0, U0 still to be taken from the manufacturer data sheets)
 x_motor = -0.260
 motors = {
-    "A30-22S": (0.083, 76.0),
-    "A30-28S": (0.083, 76.0),
-    "A30-12M": (0.113, 83.0),
-    "A30-16M": (0.113, 83.0),
-    "A30-14L": (0.143, 89.0),
+    "A30-22S": (0.083, 76.0, 1440, 0.041, 1.4),
+    "A30-28S": (0.083, 76.0, 1140, 0.068, 1.1),
+    "A30-12M": (0.113, 83.0, 1370, 0.022, 2.2),
+    "A30-16M": (0.113, 83.0, 1060, 0.038, 1.6),
+    "A30-14L": (0.143, 89.0, 800, 0.036, 1.6),
 }
 # batteries XTRON 3S1P: (cells in series s, capacity Q [As], C-rate [1/h], mass [kg], cost [EUR])
 batteries = {

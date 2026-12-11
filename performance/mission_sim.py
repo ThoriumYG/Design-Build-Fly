@@ -5,6 +5,8 @@ Simulates the mission for a given configuration and returns T_mission.
 
 1. Takeoff
 1b. Max-speed check: level flight at max_velocity (>= 25 m/s, RFP) must be possible
+1c. Structure check: structures.structure_feasible (spar, tip twist, RFP part
+    positions, span) must pass
 2a. Take the next v_cruise from design_variables["cruise_speed"]; skip it if it
     is below v_stall + 3 m/s (RFP: every flight speed >= v_stall + 3 m/s)
 2b. Climb + 4 cruise laps with v_cruise
@@ -16,7 +18,8 @@ Simulates the mission for a given configuration and returns T_mission.
 
 Cruise speeds below v_stall + init.dv_stall_margin, and cruise speeds the
 aircraft cannot fly (CL, thrust or battery limits), are skipped.
-If no cruise speed is feasible or the max-speed check fails, T_mission = 0.
+If no cruise speed is feasible, or the max-speed or structure check fails,
+T_mission = 0 (so the score is 0).
 If take-off fails, d_to = inf.
 """
 
@@ -35,7 +38,8 @@ def mission_sim(design_variables, verbose=False):
     dv = design_variables
 
     # Inputs from the team files
-    m = structures.aircraft_mass(dv)
+    structure = structures.structure_result(dv)  # mass loop, checks (computed once)
+    m = structure.mass  # = structures.aircraft_mass(dv)
     S = aerodynamics.wing_area(dv)
     CL_max = aerodynamics.CL_max(dv)
     polar = aerodynamics.CLCD_polar(dv)
@@ -76,6 +80,14 @@ def mission_sim(design_variables, verbose=False):
         return 0.0, d_to
     if verbose:
         print(f"max speed {v_max:g} m/s ok: thrust required {T_vmax:.1f} N")
+
+    # Structure check (= structures.structure_feasible): spar strength, rod length,
+    # tip twist, battery and gear positions, span
+    failed = structure.failed_checks()
+    if failed:
+        if verbose:
+            print("structure not feasible: " + "; ".join(failed))
+        return 0.0, d_to
 
     # Loop through all cruise speeds
     best = None  # (T_mission, v_cruise, phase results)

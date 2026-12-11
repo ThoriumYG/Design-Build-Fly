@@ -14,3 +14,10 @@ set the `XFOIL_PATH` environment variable, see the main README.
 
 Do not replace this file casually: changing the XFOIL version changes the polars, so
 everybody's results change. If you do, delete `aerodynamics/polar_cache/`.
+
+## Linux
+
+On Linux, `analysis_and_optimization/baseline_design.py` uses
+`tools/xfoil/linux/xfoil`, a small launcher that runs the bundled Windows XFOIL
+binary through Wine. Wine must be installed and available on `PATH`. An explicit
+`XFOIL_PATH` environment variable takes precedence.

@@ -226,3 +226,7 @@ __marimo__/
 .streamlit/secrets.toml
 
 polar_cache/
+
+# DBF Aircraft Studio - generated local OpenSCAD parameter files
+openSCAD_Plane/live/repo_params.scad
+openSCAD_Plane/live/live_params.scad

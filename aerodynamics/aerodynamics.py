@@ -27,11 +27,24 @@ USAGE
 WHEN IS WHAT COMPUTED (each at most once per wing design)
 ------------------------------------------------------------
   Wing + LLT geometry        first output call for that design
-  XFOIL polars at speed v    first time a value at v is needed (disk cache in
+  XFOIL polars               ONE Re grid per wing for all speeds: the lattice
+                             10^(k/re_per_decade) covering v_envelope_min..
+                             v_envelope_max (9.5..25 m/s), grown automatically
+                             when a speed outside is needed (disk cache in
                              polar_cache/, XFOIL only runs on a cache miss)
-  sweep / CL_max / polar     first call of an output that needs them
+  sweep at speed v           first time a value at v is needed (lifting line on
+                             the Re grid; every control point at its own Re)
+  stall point (mass m)       CL_max(dv) / stall_point(dv): fixed-point iteration
+                             v_stall = sqrt(2mg / (rho S CL_max(v_stall))), from
+                             v_envelope_min, to within stall_tol (0.1 m/s)
   lift distribution (v, CL)  first call for that (v, CL)
   prepare(dv) does the expensive part up front.
+
+REYNOLDS LABELS
+---------------
+Wing polars are labelled by Re_ref = V * c_MAC / nu (c_MAC of the lifting-line
+geometry): wing_polar_family(dv) / polar_family_summary(dv). CLCD_polar is the
+single polar at polar_velocity (20 m/s); CL_max is the value at stall Re.
 
 The cache key is the wing design variables only (WING_KEYS). Changing mass,
 battery, speeds, ... never rebuilds the wing.
@@ -78,10 +91,12 @@ import initializations as init
 from aerodynamics.lifting_line import FlightCondition, LiftingLineSolver, LLTGeometry, TabulatedSections
 from aerodynamics.wing_creation import Wing
 from aerodynamics.xfoil_interface import (PolarDatabase, PolarGrid, XfoilRunner, XfoilSettings,
-                                          re_samples, wing_polars, wing_stations)
+                                          re_lattice, wing_airfoils, wing_polars, wing_stations,
+                                          xfoil_settings_for)
 from structure import structures
 
 HERE = Path(__file__).resolve().parent
+ALPHA_SWEEP_STEP = 0.5   # step of the automatic wing alpha sweep [deg]
 
 
 # ============================================================================
@@ -103,25 +118,49 @@ class AeroSettings:
     xfoil_path: str                          # XFOIL executable, required
     n_wing_panels: int = 20                  # stations of Wing.table (Wing(n_panels=...))
     n_llt_panels: int = 30                   # lifting-line panels (control points)
-    n_re: int = 6                            # XFOIL Reynolds numbers per flight speed
+    # XFOIL Re grid: one per wing, on the lattice 10^(k / re_per_decade)
+    # (xfoil_interface.re_lattice), covering every control point from
+    # v_envelope_min to v_envelope_max. It grows automatically when a speed
+    # outside is needed (stall iteration below v_envelope_min, max_velocity > ...).
+    re_per_decade: int = 8                   # lattice density: Re step ratio 10^(1/8) = 1.33
     re_floor: float = 3e4                    # lower Re limit for XFOIL (tiny tip chords)
-    alphas_deg: tuple = tuple(np.round(np.arange(-4.0, 17.01, 0.5), 6))  # wing sweep, ascending
+    v_envelope_min: float = init.v_stall_ref  # starting envelope, low end [m/s]
+    v_envelope_max: float = init.v_max_min    # starting envelope, high end [m/s]
+    n_re_ref: int = 5                        # wing polars in wing_polar_family (default labels)
+    stall_tol: float = 0.1                   # stall speed iteration tolerance [m/s]
+    stall_max_iter: int = 20                 # stall speed iteration limit
+    # Wing angle-of-attack sweep [deg], ascending. None = automatic, relative to
+    # the root airfoil's zero-lift angle: alpha_L0 - 1 ... min(alpha_L0 + 21,
+    # xfoil.alpha_max) in 0.5 steps.
+    alphas_deg: tuple | None = None
+    # XFOIL template: ncrit, alpha_step, alpha_max, panels, iterations. alpha_start
+    # and alpha_min are set per airfoil from its zero-lift angle (xfoil_settings_for).
     xfoil: XfoilSettings = field(default_factory=lambda: XfoilSettings(
         alpha_min=-6, alpha_max=18, alpha_step=0.5, ncrit=init.ncrit))
+    # XFOIL runs down to alpha_L0 - this margin [deg]. None = |wing tip twist| + 1.5
+    # (the sweep starts at alpha_L0 - 1, the tip sits |twist| lower).
+    xfoil_margin_below_L0: float | None = None
     xfoil_workers: int = 4                   # parallel XFOIL processes
     cache_dir: Path | None = HERE / "polar_cache"   # None = memory cache only
-    polar_velocity: float = init.v_recon     # speed at which CLCD_polar / CL_max are built [m/s]
+    polar_velocity: float = init.v_recon     # speed at which CLCD_polar is built [m/s]
     cd0_components: tuple = ()               # DragComponent's, empty = wing only
     verbose: bool = False                    # print XFOIL activity
 
     def __post_init__(self):
         if not self.xfoil_path:
             raise ValueError("AeroSettings.xfoil_path is required")
-        a = np.asarray(self.alphas_deg, float)
-        if len(a) < 3 or np.any(np.diff(a) <= 0):
-            raise ValueError("alphas_deg must be ascending with >= 3 values")
+        if self.alphas_deg is not None:
+            a = np.asarray(self.alphas_deg, float)
+            if len(a) < 3 or np.any(np.diff(a) <= 0):
+                raise ValueError("alphas_deg must be ascending with >= 3 values")
         if not all(isinstance(c, DragComponent) for c in self.cd0_components):
             raise TypeError("cd0_components must contain DragComponent objects")
+        if not 0 < self.v_envelope_min < self.v_envelope_max:
+            raise ValueError("need 0 < v_envelope_min < v_envelope_max")
+        if self.re_per_decade < 1 or self.n_re_ref < 1:
+            raise ValueError("re_per_decade and n_re_ref must be >= 1")
+        if self.stall_tol <= 0 or self.stall_max_iter < 1:
+            raise ValueError("stall_tol must be > 0 and stall_max_iter >= 1")
 
 
 _SETTINGS: AeroSettings | None = None
@@ -165,7 +204,12 @@ def clear_cache():
 #     wing ──► geometry_from_wing ──► LLTGeometry ─────────────────────┐
 #       │                                  │ chord at control points   │
 #       │                                  ▼                           ▼
-#       └──► wing_polars(db, re_samples(Re_cp)) ──► sections_from_polars ──► TabulatedSections
+#       └──► wing_polars(db, Re grid) ───────────► sections_from_polars ──► TabulatedSections
+#
+# XFOIL only runs at points of the fixed Re lattice (re_lattice). AeroModel keeps
+# ONE lattice grid per wing covering the whole flight envelope (see
+# AeroModel.ensure_envelope); build_sections is the stand-alone variant for a
+# single flight condition (lattice points bracketing that condition only).
 #
 # n_panels in geometry_from_wing sets the number of lifting-line control
 # points. It is independent of the number of stations in wing.table.
@@ -215,11 +259,16 @@ def sections_from_polars(geom: LLTGeometry, stations: pd.DataFrame,
 
 
 def build_sections(wing, geom: LLTGeometry, db: PolarDatabase, condition: FlightCondition,
-                   n_re: int = 5, re_floor: float = 3e4):
-    """Run (or fetch from cache) XFOIL for the Re range this wing sees at this
-    flight condition and return (TabulatedSections, polars)."""
-    re_values = re_samples(condition.reynolds(geom.chord), n_re=n_re, re_floor=re_floor)
-    polars = wing_polars(wing, db, re_values)
+                   re_per_decade: int = 8, re_floor: float = 3e4,
+                   xfoil_settings: dict[str, XfoilSettings] | None = None):
+    """Run (or fetch from cache) XFOIL at the lattice Re values that bracket the
+    Re range this wing sees at this flight condition (re_lattice) and return
+    (TabulatedSections, polars).
+    xfoil_settings: {airfoil_key: XfoilSettings} (xfoil_settings_for); None = db default."""
+    re_cp = condition.reynolds(geom.chord)
+    re_values = re_lattice(re_cp.min(), re_cp.max(), per_decade=re_per_decade,
+                           re_floor=re_floor)
+    polars = wing_polars(wing, db, re_values, xfoil_settings)
     stations = wing_stations(wing, condition.velocity, condition.nu)
     return sections_from_polars(geom, stations, polars, condition, re_floor), polars
 
@@ -265,9 +314,30 @@ class AeroModel:
         self._db = db
         self.wing = Wing(**wing_args, n_panels=aero_settings.n_wing_panels)
         self.geom = geometry_from_wing(self.wing, n_panels=aero_settings.n_llt_panels)
+
+        # alpha ranges placed around the airfoils' zero-lift angles
+        specs = wing_airfoils(self.wing)
+        root_key = wing_stations(self.wing, 1.0)["airfoil_key"].iloc[0]
+        self.alpha_L0 = specs[root_key].alpha_L0_thin()     # root section [deg]
+        margin = aero_settings.xfoil_margin_below_L0
+        if margin is None:
+            margin = abs(self.wing.tip_twist) + 1.5
+        self.xfoil_settings = xfoil_settings_for(specs, aero_settings.xfoil, margin)
+        if aero_settings.alphas_deg is not None:
+            self.alphas_deg = tuple(aero_settings.alphas_deg)
+        else:
+            start = np.floor((self.alpha_L0 - 1.0) / ALPHA_SWEEP_STEP) * ALPHA_SWEEP_STEP
+            end = min(self.alpha_L0 + 21.0, aero_settings.xfoil.alpha_max)
+            self.alphas_deg = tuple(np.round(
+                np.arange(start, end + 1e-9, ALPHA_SWEEP_STEP), 6))
+
+        self._envelope: tuple[float, float] | None = None   # (v_lo, v_hi) covered [m/s]
+        self._re_grid: np.ndarray | None = None              # XFOIL Re values
+        self._envelope_polars: dict[str, PolarGrid] | None = None
         self._solvers: dict[float, tuple] = {}     # v -> (solver, sections, polars)
         self._sweeps: dict[float, tuple] = {}      # v -> (table, results)
         self._points: dict[tuple, object] = {}     # (v, CL) -> LLTResult
+        self._stall: dict[float, dict] = {}        # m -> stall_point result
 
     # --- geometry (cheap) ---------------------------------------------------
     # The lifting-line geometry defines S, so CL * q * S is exactly the LLT lift.
@@ -291,7 +361,70 @@ class AeroModel:
     def condition(v) -> FlightCondition:
         return FlightCondition(velocity=float(v), nu=init.nu, rho=init.rho)
 
-    # --- XFOIL + solver per flight speed -------------------------------------
+    # --- reference Reynolds number (labels of the wing polars) ----------------
+    def re_ref(self, v) -> float:
+        """Re_ref = v * c_MAC / nu, with c_MAC of the lifting-line geometry."""
+        return float(v) * self.mac / init.nu
+
+    def velocity_for_re_ref(self, re_ref) -> float:
+        """Airspeed [m/s] at which the wing has this Re_ref."""
+        return float(re_ref) * init.nu / self.mac
+
+    # --- XFOIL Re grid over the flight envelope --------------------------------
+    def _re_range(self, v_lo, v_hi) -> tuple[float, float]:
+        """Lowest and highest control-point Re between the speeds v_lo and v_hi."""
+        c = self.geom.chord
+        return v_lo * float(c.min()) / init.nu, v_hi * float(c.max()) / init.nu
+
+    def ensure_envelope(self, v_lo, v_hi=None) -> bool:
+        """Make the XFOIL Re grid cover every control point from v_lo to v_hi
+        (v_hi = v_lo if omitted). The first call also covers AeroSettings
+        v_envelope_min..v_envelope_max. The grid only grows: new lattice points are
+        added (XFOIL runs only on cache misses) and the per-speed results are
+        cleared, so they are rebuilt on the grown grid. Returns True if it grew."""
+        v_hi = v_lo if v_hi is None else v_hi
+        if self._envelope is None:
+            lo, hi = self.settings.v_envelope_min, self.settings.v_envelope_max
+        else:
+            lo, hi = self._envelope
+        lo, hi = min(lo, float(v_lo)), max(hi, float(v_hi))
+        if self._envelope_polars is not None and (lo, hi) == self._envelope:
+            return False
+        s = self.settings
+        re_values = re_lattice(*self._re_range(lo, hi), per_decade=s.re_per_decade,
+                               re_floor=s.re_floor)
+        self._envelope = (lo, hi)
+        if self._re_grid is not None and np.array_equal(re_values, self._re_grid):
+            return False                     # lattice already covers it
+        if s.verbose and self._re_grid is not None:
+            print(f"[aero] Re grid extended to {lo:.2f}..{hi:.2f} m/s "
+                  f"({re_values[0]:.3g}..{re_values[-1]:.3g}, {len(re_values)} values)")
+        self._envelope_polars = wing_polars(self.wing, self._db, re_values, self.xfoil_settings)
+        self._re_grid = re_values
+        for cache in (self._solvers, self._sweeps, self._points, self._stall):
+            cache.clear()
+        return True
+
+    @property
+    def envelope_polars(self) -> dict[str, PolarGrid]:
+        """{airfoil_key: PolarGrid} on the envelope Re grid (XFOIL on first use)."""
+        if self._envelope_polars is None:
+            self.ensure_envelope(self.settings.v_envelope_min, self.settings.v_envelope_max)
+        return self._envelope_polars
+
+    @property
+    def envelope_speeds(self) -> tuple[float, float]:
+        """(v_lo, v_hi) [m/s] the Re grid currently covers."""
+        self.envelope_polars
+        return self._envelope
+
+    @property
+    def re_grid(self) -> np.ndarray:
+        """Reynolds numbers XFOIL was run at for this wing."""
+        self.envelope_polars
+        return self._re_grid
+
+    # --- lifting-line solver per flight speed ----------------------------------
     def solver(self, v) -> LiftingLineSolver:
         return self._solver_entry(v)[0]
 
@@ -301,20 +434,23 @@ class AeroModel:
     def _solver_entry(self, v):
         key = round(float(v), 6)
         if key not in self._solvers:
-            s = self.settings
-            sections, polars = build_sections(self.wing, self.geom, self._db, self.condition(v),
-                                              n_re=s.n_re, re_floor=s.re_floor)
+            self.ensure_envelope(v)            # may clear the per-speed caches
+            cond = self.condition(v)
+            polars = self.envelope_polars
+            sections = sections_from_polars(self.geom, wing_stations(self.wing, cond.velocity,
+                                                                     cond.nu),
+                                            polars, cond, self.settings.re_floor)
             self._solvers[key] = (LiftingLineSolver(self.geom, sections), sections, polars)
         return self._solvers[key]
 
     # --- angle of attack sweep ------------------------------------------------
     def sweep(self, v) -> tuple[pd.DataFrame, list]:
-        """(table, results) over settings.alphas_deg at speed v. Table columns:
+        """(table, results) over self.alphas_deg at speed v. Table columns:
         alpha_deg, CL, CDi, CDp, CD, Cm, e, L/D, lift_N, converged,
         n_out_of_range, valid (= converged and every station inside the polar data)."""
         key = round(float(v), 6)
         if key not in self._sweeps:
-            table, results = self.solver(v).sweep(self.settings.alphas_deg, self.condition(v))
+            table, results = self.solver(v).sweep(self.alphas_deg, self.condition(v))
             table["L/D"] = table["CL"] / table["CD"]
             table["lift_N"] = [r.lift for r in results]
             table["valid"] = table["converged"] & (table["n_out_of_range"] == 0)
@@ -354,6 +490,81 @@ class AeroModel:
         first = max(0, int(np.searchsorted(cl, 0.0)) - 1)   # last point with CL <= 0
         rows = rows[first:]
         return table.loc[rows, "CL"].to_numpy(float), table.loc[rows, "CD"].to_numpy(float)
+
+    # --- stall at the wing's own Reynolds number --------------------------------
+    def stall_point(self, m) -> dict:
+        """Stall speed of the wing with mass m [kg], using the wing CL_max at
+        that same speed (solve_stall_speed, from v_envelope_min). The Re grid
+        grows if the stall speed falls below the envelope. Cached per mass.
+        Returns dict:
+          v_stall       sqrt(2 m g / (rho S CL_max))  [m/s]
+          CL_max        wing CL_max at v_eval  [-]
+          alpha_CL_max  wing angle of attack at CL_max  [deg]
+          v_eval        speed of that sweep, |v_eval - v_stall| < stall_tol  [m/s]
+          Re_ref        v_stall * c_MAC / nu  [-]
+          iterations, converged, history [(v_eval, CL_max, v_stall), ...]"""
+        key = round(float(m), 9)
+        if key not in self._stall:
+            s = self.settings
+            res = solve_stall_speed(self.CL_max, m, self.S, v0=s.v_envelope_min,
+                                    tol=s.stall_tol, max_iter=s.stall_max_iter)
+            res["alpha_CL_max"] = self.alpha_CL_max(res["v_eval"])
+            res["Re_ref"] = self.re_ref(res["v_stall"])
+            self._stall[key] = res
+        return self._stall[key]
+
+    # --- wing polars labelled by Re_ref -------------------------------------------
+    def default_re_refs(self, v_lo=None, v_hi=None) -> np.ndarray:
+        """settings.n_re_ref log-spaced Re_ref labels (3 significant figures)
+        between the speeds v_lo and v_hi (default: the current envelope)."""
+        env_lo, env_hi = self.envelope_speeds
+        v_lo = env_lo if v_lo is None else v_lo
+        v_hi = env_hi if v_hi is None else v_hi
+        n = self.settings.n_re_ref
+        vals = [self.re_ref(v_lo)] if n == 1 else np.geomspace(self.re_ref(v_lo),
+                                                               self.re_ref(v_hi), n)
+        return np.unique([float(f"{r:.3g}") for r in vals])
+
+    def wing_polar_family(self, re_refs=None) -> pd.DataFrame:
+        """Wing polars (lifting-line alpha sweeps), one per Re_ref label.
+        The speed of each is V = Re_ref * nu / c_MAC; every control point uses
+        its own Re = V c / nu. Long format, columns:
+          Re_ref, V, alpha_deg, CL, CDi, CDp, CD, Cm, L/D,
+          valid    converged and every station inside the polar data
+          attached on the pre-stall branch, low alpha up to CL_max
+        re_refs: labels; None = default_re_refs()."""
+        re_refs = self.default_re_refs() if re_refs is None else np.atleast_1d(re_refs)
+        speeds = [self.velocity_for_re_ref(r) for r in re_refs]
+        self.ensure_envelope(min(speeds), max(speeds))   # all polars on the same grid
+        frames = []
+        for r, v in zip(re_refs, speeds):
+            table, _ = self.sweep(v)
+            df = table[["alpha_deg", "CL", "CDi", "CDp", "CD", "Cm", "L/D", "valid"]].copy()
+            df["attached"] = df.index.isin(self._attached_branch(v))
+            df.insert(0, "V", v)
+            df.insert(0, "Re_ref", float(r))
+            frames.append(df)
+        return pd.concat(frames, ignore_index=True)
+
+    def polar_family_summary(self, re_refs=None) -> pd.DataFrame:
+        """One row per Re_ref from the attached branch: V, CL_max, alpha_CL_max,
+        CD_min, CL_at_CD_min, LD_max, CL_at_LD_max, alpha_LD_max."""
+        fam = self.wing_polar_family(re_refs)
+        rows = []
+        for r, g in fam.groupby("Re_ref", sort=True):
+            a = g[g["attached"]]
+            i_max, i_cd = a["CL"].idxmax(), a["CD"].idxmin()
+            pos = a[a["CL"] > 0]
+            i_ld = pos["L/D"].idxmax() if len(pos) else None
+            rows.append({
+                "Re_ref": r, "V": g["V"].iloc[0],
+                "CL_max": a.at[i_max, "CL"], "alpha_CL_max": a.at[i_max, "alpha_deg"],
+                "CD_min": a.at[i_cd, "CD"], "CL_at_CD_min": a.at[i_cd, "CL"],
+                "LD_max": np.nan if i_ld is None else a.at[i_ld, "L/D"],
+                "CL_at_LD_max": np.nan if i_ld is None else a.at[i_ld, "CL"],
+                "alpha_LD_max": np.nan if i_ld is None else a.at[i_ld, "alpha_deg"],
+            })
+        return pd.DataFrame(rows)
 
     # --- single operating point -----------------------------------------------
     def solve_for_CL(self, CL, v):
@@ -411,9 +622,10 @@ def get_model(design_variables) -> AeroModel:
 
 
 def prepare(design_variables) -> AeroModel:
-    """Build the model and run XFOIL + the sweep at polar_velocity now,
-    instead of on the first output call."""
+    """Build the model and run XFOIL, the sweep at polar_velocity and the stall
+    iteration now, instead of on the first output call."""
     model = get_model(design_variables)
+    stall_point(design_variables)
     model.sweep(settings().polar_velocity)
     return model
 
@@ -427,11 +639,13 @@ def wing_area(design_variables):
 
 
 def CL_max(design_variables):
-    """Highest lift coefficient of the wing at AeroSettings.polar_velocity.
+    """Highest lift coefficient of the wing at its own stall speed, i.e. at the
+    Reynolds numbers of stall (see stall_point). stall_speed(m, S, CL_max(dv))
+    therefore gives the consistent stall speed (within AeroSettings.stall_tol).
     Returns float [-].  Used by: Performance (stall speed, f_stall, take-off).
     NOTE: untrimmed wing value. The RFP recalculates v_stall trimmed (C_M = 0)
     with XFLR5; trim with the all-moving wing comes later."""
-    return get_model(design_variables).CL_max(settings().polar_velocity)
+    return stall_point(design_variables)["CL_max"]
 
 
 def CLCD_polar(design_variables):
@@ -463,10 +677,12 @@ def wing_planform(design_variables):
 def lift_dist_stall_speed(design_variables):
     """Lift along the half span at stall speed (wing at CL_max, lift = weight).
     Returns tuple (y [m] root->tip, lift_per_span [N/m]).  Used by: Structures."""
-    m = structures.aircraft_mass(design_variables)
-    S = wing_area(design_variables)
-    v_s = stall_speed(m, S, CL_max(design_variables))
-    return lift_distribution(design_variables, v_s)
+    model = get_model(design_variables)
+    sp = stall_point(design_variables)
+    v_s = sp["v_stall"]
+    # CL_max was evaluated at v_eval (within stall_tol of v_s); cap at the CL_max
+    # of the sweep at v_s itself, so the point stays on the attached branch.
+    return model.lift_distribution(v_s, min(sp["CL_max"], model.CL_max(v_s)))
 
 
 def lift_dist_max_speed(design_variables):
@@ -483,50 +699,22 @@ def NP_position(design_variables):
 
 def static_margin(design_variables):
     """Static margin [-] (0.18 = 18 %). RFP: must be >= 0.18.
-    SM = (x_NP - x_CG) / c_mac, with x_CG from Structures."""
-    planform = wing_planform(design_variables)
-    c_mac = mean_aerodynamic_chord(planform["wing_inner_chord"], planform["wing_taper_ratio"])
+    SM = (x_NP - x_CG) / c_mac, with x_CG from Structures and c_mac of the
+    actual (elliptic-tapered) planform from the lifting-line geometry."""
+    c_mac = get_model(design_variables).mac
     return (NP_position(design_variables) - structures.CG_position(design_variables)) / c_mac
 
 
 # ============================================================================
 # PART B - CALCULATION STEPS (equations from the lecture / textbook)
 # ============================================================================
-# --- step 1: preliminary estimations -----------------------------------------
-def reynolds_number(v, chord, nu=init.nu):
-    """Re = v * c / nu  [-]. Needed to pick the right airfoil polar."""
-    return v * chord / nu
+# Geometry (S, AR, MAC), Reynolds numbers, section polars and the wing sweep
+# all come from the AeroModel: get_model(dv).S / .AR / .mac / .polars(v) / .sweep(v)
 
-
+# --- step 1: lift -------------------------------------------------------------
 def required_lift_coefficient(m, S, v, rho=init.rho, load_factor=1.0):
     """CL needed to carry n * m * g:  CL = 2 n m g / (rho v^2 S)  [-]."""
     return 2.0 * load_factor * m * init.g / (rho * v**2 * S)
-
-
-# --- step 2: geometry --------------------------------------------------------
-def aspect_ratio(span, S):
-    """AR = b^2 / S  [-]."""
-    return span**2 / S
-
-
-def mean_aerodynamic_chord(c_root, taper):
-    """c_mac of a trapezoidal wing = 2/3 c_root (1 + l + l^2)/(1 + l)  [m]."""
-    return 2.0 / 3.0 * c_root * (1 + taper + taper**2) / (1 + taper)
-# MUST IMPLEMENT NEW MEHOD FOR ELLIPICAL WING GEOMETRIES
-
-# --- step 3: airfoil (2D, XFOIL) ----------------------------------------------
-def airfoil_polar(naca, reynolds):
-    """2D airfoil polar (alpha, cl, cd, cm) from XFOIL.
-    RFP: ncrit = 7 (init.ncrit). NACA 4-digit for the wing,
-    symmetric NACA 4-digit for the tail.  TODO."""
-    raise NotImplementedError("Aerodynamics: XFOIL airfoil polar")
-
-
-# --- step 4: wing (3D, nonlinear lifting line) ---------------------------------
-def wing_polar(design_variables):
-    """Wing sweep at AeroSettings.polar_velocity: DataFrame with alpha_deg, CL,
-    CDi, CDp, CD, Cm, e, L/D, lift_N, valid, ... (see AeroModel.sweep)."""
-    return get_model(design_variables).sweep(settings().polar_velocity)[0]
 
 
 def lift_distribution(design_variables, v):
@@ -538,12 +726,7 @@ def lift_distribution(design_variables, v):
     return model.lift_distribution(v, CL)
 
 
-# --- step 5: drag -------------------------------------------------------------
-def induced_drag_coefficient(CL, AR, e=0.80):
-    """CD_i = CL^2 / (pi * e * AR)  [-]. e = Oswald factor (XFLR5 or ~0.8)."""
-    return CL**2 / (math.pi * e * AR)
-
-
+# --- step 2: drag -------------------------------------------------------------
 def cd0_breakdown(design_variables) -> dict:
     """{name: CD0} of the optional DragComponent's (referenced to wing area)."""
     model = get_model(design_variables)
@@ -563,10 +746,62 @@ def aircraft_polar(design_variables):
     return CL, CD_wing + zero_lift_drag_coefficient(design_variables)
 
 
-# --- step 6: stability ---------------------------------------------------------
+# --- step 3: stall --------------------------------------------------------------
 def stall_speed(m, S, CL_max_value, rho=init.rho):
     """v_stall = sqrt(2 m g / (rho S CL_max))  [m/s]. RFP formula for f_stall."""
     return math.sqrt(2.0 * m * init.g / (rho * S * CL_max_value))
+
+
+def solve_stall_speed(cl_max_at, m, S, v0, tol=0.1, max_iter=20, rho=init.rho) -> dict:
+    """Stall speed with CL_max taken at the stall speed itself (CL_max rises
+    with Reynolds number). Fixed-point iteration from v0:
+        v_{k+1} = stall_speed(m, S, cl_max_at(v_k))   until |v_{k+1} - v_k| < tol.
+    It contracts fast: CL_max changes only weakly with v.
+    cl_max_at(v): wing CL_max at airspeed v [m/s].
+    Returns dict v_stall (= v_{k+1}), CL_max (= cl_max_at(v_eval)), v_eval (= v_k),
+    iterations, converged, history [(v_k, CL_max, v_{k+1}), ...]."""
+    v, history = float(v0), []
+    for it in range(1, max_iter + 1):
+        cl = float(cl_max_at(v))
+        v_new = stall_speed(m, S, cl, rho)
+        history.append((v, cl, v_new))
+        if abs(v_new - v) < tol:
+            break
+        v = v_new
+    converged = abs(v_new - v) < tol
+    if not converged:
+        warnings.warn(f"stall speed iteration not converged after {max_iter} steps: "
+                      f"last change {abs(v_new - v):.3f} m/s")
+    return {"v_stall": v_new, "CL_max": cl, "v_eval": v, "iterations": it,
+            "converged": converged, "history": history}
+
+
+def stall_point(design_variables) -> dict:
+    """Self-consistent stall point of the aircraft (mass from Structures):
+    v_stall, CL_max at that speed, alpha_CL_max, Re_ref, ... (AeroModel.stall_point)."""
+    m = structures.aircraft_mass(design_variables)
+    return get_model(design_variables).stall_point(m)
+
+
+# --- step 4: wing polars by reference Reynolds number -------------------------
+def wing_polar_family(design_variables, re_refs=None) -> pd.DataFrame:
+    """Wing polars labelled by Re_ref = V c_MAC / nu (AeroModel.wing_polar_family).
+    re_refs None: settings().n_re_ref labels from the stall speed to v_envelope_max."""
+    model = get_model(design_variables)
+    if re_refs is None:
+        re_refs = model.default_re_refs(stall_point(design_variables)["v_stall"],
+                                        settings().v_envelope_max)
+    return model.wing_polar_family(re_refs)
+
+
+def polar_family_summary(design_variables, re_refs=None) -> pd.DataFrame:
+    """One row per Re_ref: V, CL_max, CD_min, (L/D)_max, ... (same labels as
+    wing_polar_family)."""
+    model = get_model(design_variables)
+    if re_refs is None:
+        re_refs = model.default_re_refs(stall_point(design_variables)["v_stall"],
+                                        settings().v_envelope_max)
+    return model.polar_family_summary(re_refs)
 
 
 # ============================================================================
@@ -626,7 +861,53 @@ def report(model: AeroModel, v=None, alpha_spanwise=5.0):
     return res
 
 
-def plot(model: AeroModel, v=None, alpha_spanwise=5.0):
+def report_stall_and_family(design_variables, re_refs=None):
+    """Print the stall iteration and the wing polars by Re_ref."""
+    model = get_model(design_variables)
+    m = structures.aircraft_mass(design_variables)
+    sp = stall_point(design_variables)
+    _header(f"6. Stall speed from the wing's own CL_max (m = {m:.3f} kg, S = {model.S:.4f} m^2)")
+    for k, (v, cl, v_new) in enumerate(sp["history"], 1):
+        print(f"  iteration {k}: CL_max({v:.3f} m/s, Re_ref {model.re_ref(v):.3g}) = {cl:.4f}"
+              f"  ->  v_stall = {v_new:.3f} m/s")
+    state = "converged" if sp["converged"] else "NOT converged"
+    print(f"v_stall = {sp['v_stall']:.2f} m/s, CL_max = {sp['CL_max']:.4f} at alpha = "
+          f"{sp['alpha_CL_max']:.1f} deg, Re_ref = {sp['Re_ref']:.3g} ({state}, "
+          f"tol {settings().stall_tol} m/s)")
+    lo, hi = model.envelope_speeds
+    print(f"XFOIL Re grid: {lo:.2f}..{hi:.2f} m/s -> {len(model.re_grid)} Re values "
+          f"{model.re_grid.min():.3g}..{model.re_grid.max():.3g}, polar database {model._db.stats}")
+
+    _header(f"7. Wing polars by Re_ref = V c_MAC / nu (c_MAC = {model.mac:.4f} m)")
+    print(polar_family_summary(design_variables, re_refs).round(4).to_string(index=False))
+    return sp
+
+
+def plot_polar_family(design_variables, re_refs=None, show=True):
+    """Wing CL-alpha and drag polar (attached branch) for each Re_ref label."""
+    import matplotlib.pyplot as plt
+
+    fam = wing_polar_family(design_variables, re_refs)
+    fig, ax = plt.subplots(1, 2, figsize=(12, 5))
+    model = get_model(design_variables)
+    fig.suptitle(f"Wing polars by Re_ref (NACA {model.wing.NACA}, c_MAC = {model.mac:.3f} m)")
+    for r, g in fam.groupby("Re_ref", sort=True):
+        a = g[g["attached"]]
+        lbl = f"Re_ref {r:.3g} (V {g['V'].iloc[0]:.1f} m/s)"
+        line, = ax[0].plot(a["alpha_deg"], a["CL"], "-o", ms=2, label=lbl)
+        ax[1].plot(a["CD"], a["CL"], "-", color=line.get_color(), label=lbl)
+    ax[0].set(title="CL vs alpha (up to CL_max)", xlabel="alpha [deg]", ylabel="CL")
+    ax[1].set(title="Wing drag polar (CDi + CDp)", xlabel="CD", ylabel="CL")
+    for a in ax:
+        a.grid(True, alpha=0.3)
+        a.legend(fontsize=8)
+    fig.tight_layout()
+    if show:
+        plt.show()
+    return fig
+
+
+def plot(model: AeroModel, v=None, alpha_spanwise=5.0, show=True):
     """Section polars, wing CL/drag polar/L-D and the spanwise loading."""
     import matplotlib.pyplot as plt
 
@@ -687,7 +968,9 @@ def plot(model: AeroModel, v=None, alpha_spanwise=5.0):
     for a in ax.flat:
         a.grid(True, alpha=0.3)
     fig.tight_layout()
-    plt.show()
+    if show:
+        plt.show()
+    return fig
 
 
 def main(argv=None):
@@ -706,7 +989,9 @@ def main(argv=None):
     configure(replace(run_settings, verbose=True))
     model = prepare(BASELINE_DESIGN)
     report(model)
+    report_stall_and_family(BASELINE_DESIGN)
     if not args.no_plot:
+        plot_polar_family(BASELINE_DESIGN, show=False)
         plot(model)
     return model
 
