@@ -38,7 +38,7 @@ tail_panel_length = 0.20  # true length along one panel [m]  # PLACEHOLDER (Aero
 tail_root_chord = 0.11  # [m]  # PLACEHOLDER (Aero)
 tail_tip_chord = 0.08  # [m]  # PLACEHOLDER (Aero)
 tail_NACA = "0008"  # PLACEHOLDER (Aero)
-tail_angle = math.radians(40.0)  # V angle from horizontal [rad]  # PLACEHOLDER (Aero)
+tail_angle = math.radians(1.0)  # V angle from horizontal [rad]  # PLACEHOLDER (Aero)
 x_tail_le = init.l_boom  # x of the tail root LE from the spar [m]  # PLACEHOLDER (CAD)
 
 # --- tail loads ---
