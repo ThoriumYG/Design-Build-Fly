@@ -20,7 +20,7 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_REPO = os.path.normpath(os.path.join(HERE, "..", "..", "Design-Build-Fly"))
+DEFAULT_REPO = os.path.normpath(os.path.join(HERE, "..", ".."))
 OUT_FILE = os.path.join(HERE, "repo_params.scad")
 POLL_S = 0.5
 
@@ -35,8 +35,9 @@ sys.path.insert(0, repo)
 import numpy as np
 with contextlib.redirect_stdout(io.StringIO()):  # repo modules may print
     import initializations as init
-    from analysis_and_optimization.baseline_design import BASELINE_DESIGN
+    from analysis_and_optimization.baseline_design import AERO_SETTINGS, BASELINE_DESIGN
     from aerodynamics import aerodynamics
+    aerodynamics.configure(AERO_SETTINGS)
     from structure import structures
     from propulsion import propulsion
 

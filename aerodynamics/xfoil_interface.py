@@ -7,7 +7,7 @@ Sections of this file:
   runner        - XfoilSettings, XfoilRunner, read_polar_file
   polars        - PolarGrid, SectionPolar
   database      - PolarDatabase (memory + disk cache)
-  wing_adapter  - wing_airfoils, wing_stations, re_samples, wing_polars
+  wing_adapter  - wing_airfoils, wing_stations, re_lattice, xfoil_settings_for, wing_polars
 """
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from functools import cached_property
@@ -27,8 +28,8 @@ import pandas as pd
 from scipy.interpolate import RegularGridInterpolator
 
 __all__ = ["AirfoilSpec", "PolarDatabase", "PolarGrid", "SectionPolar", "XfoilRunner",
-           "XfoilSettings", "read_polar_file", "re_samples", "wing_airfoils", "wing_polars",
-           "wing_stations"]
+           "XfoilSettings", "read_polar_file", "re_lattice", "wing_airfoils",
+           "wing_polars", "wing_stations", "xfoil_settings_for"]
 
 
 # ============================================================================
@@ -65,6 +66,39 @@ class AirfoilSpec:
         """Commands that put this airfoil into XFOIL's buffer."""
         return [f"NACA {self.naca}"]
 
+    @property
+    def max_camber(self) -> float:
+        """m: maximum camber as a fraction of chord (first digit / 100)."""
+        return int(self.naca[0]) / 100.0
+
+    @property
+    def camber_position(self) -> float:
+        """p: chordwise position of maximum camber (second digit / 10)."""
+        return int(self.naca[1]) / 10.0
+
+    @property
+    def is_symmetric(self) -> bool:
+        return self.max_camber == 0.0 or self.camber_position == 0.0
+
+    def alpha_L0_thin(self) -> float:
+        """Zero-lift angle [deg] from thin-airfoil theory for the NACA 4-digit
+        camber line:  alpha_L0 = -1/pi * int_0^pi dz/dx (cos(theta) - 1) d theta,
+        with x = (1 - cos(theta)) / 2. Thickness does not enter.
+        Used to place the XFOIL and wing alpha ranges, not as a result."""
+        if self.is_symmetric:
+            return 0.0
+        from scipy.integrate import quad
+        m, p = self.max_camber, self.camber_position
+
+        def integrand(theta):
+            x = 0.5 * (1.0 - np.cos(theta))
+            slope = 2 * m / p**2 * (p - x) if x < p else 2 * m / (1 - p)**2 * (p - x)
+            return slope * (np.cos(theta) - 1.0)
+
+        theta_p = np.arccos(1.0 - 2.0 * p)
+        total = quad(integrand, 0.0, theta_p)[0] + quad(integrand, theta_p, np.pi)[0]
+        return float(np.degrees(-total / np.pi))
+
     def __repr__(self):
         return f"AirfoilSpec({self.name!r}, key={self.key})"
 
@@ -91,11 +125,21 @@ class AirfoilSpec:
 #     in parallel threads; each is a separate OS process, so a crash or hang only
 #     loses that chunk.
 #   * A Re that comes back nearly empty is retried once in a fresh session.
+#   * XFOIL sometimes hangs on a diverged point and goes silent: a session is
+#     killed after `hang_timeout` s without output (or 10 s + timeout_per_re
+#     per Re in total); points written before are kept, lost branches retried.
+#   * A single lost branch (e.g. the downward sweep after a failed restart) is
+#     retried on its own in a fresh session, from slightly shifted start angles.
+#   * Symmetric sections only run the upward branch from 0 deg; the negative
+#     side is mirrored (cl, cm odd; cd even; top/bottom transition swapped).
 #   * `INIT` is never sent before the first solution exists: doing so leaves
 #     XFOIL in a NaN state for the rest of the session.
+#   * Use xfoil_settings_for() to place alpha_start at each airfoil's zero-lift
+#     angle and alpha_min below it.
 
 POLAR_COLUMNS = ["alpha", "CL", "CD", "CDp", "CM", "Top_Xtr", "Bot_Xtr"]
-CACHE_FORMAT_VERSION = 1
+CACHE_FORMAT_VERSION = 2   # 2: branch retry + mirroring (invalidates older caches)
+BRANCH_RETRY_OFFSETS = (-1, 2, -2)   # start-angle shifts for a lost branch [alpha steps]
 
 
 @dataclass(frozen=True)
@@ -126,8 +170,9 @@ class XfoilRunner:
     """Runs XFOIL for one airfoil over a list of Reynolds numbers."""
 
     def __init__(self, xfoil_path: str = "xfoil", max_workers: int | None = None,
-                 timeout_per_re: float = 60.0, min_points_fraction: float = 0.3,
-                 workdir_root: str | Path | None = None, keep_files: bool = False):
+                 timeout_per_re: float = 20.0, min_points_fraction: float = 0.3,
+                 workdir_root: str | Path | None = None, keep_files: bool = False,
+                 hang_timeout: float = 3.0):
         exe = shutil.which(xfoil_path) or (xfoil_path if Path(xfoil_path).is_file() else None)
         if exe is None:
             raise FileNotFoundError(f"XFOIL executable not found: {xfoil_path!r}")
@@ -135,6 +180,7 @@ class XfoilRunner:
         self.max_workers = max_workers or max(1, (os.cpu_count() or 2) - 1)
         self.timeout_per_re = timeout_per_re
         self.min_points_fraction = min_points_fraction
+        self.hang_timeout = hang_timeout       # s without XFOIL output -> killed
         if workdir_root is None and os.access("/dev/shm", os.W_OK):
             workdir_root = "/dev/shm"          # RAM disk on Linux
         self.workdir_root = workdir_root
@@ -148,12 +194,16 @@ class XfoilRunner:
         re_list = [float(r) for r in re_list]
         if not re_list:
             return {}
+        symmetric = airfoil.is_symmetric
+        a0 = 0.0 if symmetric else settings.alpha_start
+        branches = ("up",) if symmetric else ("up", "down")
         n_chunks = min(self.max_workers, len(re_list))
         chunks = [[float(x) for x in c] for c in np.array_split(np.array(re_list), n_chunks)]
 
         results: dict[float, pd.DataFrame] = {}
         with ThreadPoolExecutor(max_workers=n_chunks) as pool:
-            for part in pool.map(lambda c: self._session(airfoil, c, settings), chunks):
+            for part in pool.map(lambda c: self._session(airfoil, c, settings, branches, a0),
+                                 chunks):
                 results.update(part)
 
         # retry sparse results individually (a NaN or hang mid-session can
@@ -163,28 +213,81 @@ class XfoilRunner:
                   if len(results.get(r, ())) < self.min_points_fraction * n_grid]
         if sparse and len(re_list) > 1:
             with ThreadPoolExecutor(max_workers=min(self.max_workers, len(sparse))) as pool:
-                for part in pool.map(lambda r: self._session(airfoil, [r], settings), sparse):
+                for part in pool.map(lambda r: self._session(airfoil, [r], settings, branches, a0),
+                                     sparse):
                     for r, df in part.items():
                         if len(df) > len(results.get(r, ())):
                             results[r] = df
-        return {r: results.get(r, _empty()) for r in re_list}
+
+        # retry single lost branches (typically the downward sweep after a
+        # failed restart at alpha_start), one Re per fresh session
+        todo = [(r, b) for r in re_list for b in branches
+                if self._branch_failed(results.get(r, _empty()), b, settings, a0)]
+        if todo:
+            with ThreadPoolExecutor(max_workers=min(self.max_workers, len(todo))) as pool:
+                for r, df in pool.map(lambda rb: (rb[0], self._retry_branch(
+                        airfoil, rb[0], rb[1], settings, a0, results.get(rb[0], _empty()))), todo):
+                    results[r] = _merge(results.get(r, _empty()), df)
+
+        out = {r: results.get(r, _empty()) for r in re_list}
+        if symmetric:
+            out = {r: _mirror(df) for r, df in out.items()}
+        return out
 
     # ----------------------------------------------------------------- private
-    def _session(self, airfoil, re_list, s: XfoilSettings) -> dict[float, pd.DataFrame]:
+    def _branch_failed(self, df, branch, s: XfoilSettings, a0) -> bool:
+        """True if fewer than min_points_fraction of the branch's grid points converged."""
+        grid = s.alpha_grid()
+        if branch == "up":
+            expected = np.sum(grid >= a0 - 1e-9)
+            got = np.sum(df["alpha"].to_numpy() >= a0 - 1e-9) if len(df) else 0
+        else:
+            expected = np.sum(grid < a0 - 1e-9)
+            got = np.sum(df["alpha"].to_numpy() < a0 - 1e-9) if len(df) else 0
+        return expected > 0 and got < self.min_points_fraction * expected
+
+    def _retry_branch(self, airfoil, re_num, branch, s: XfoilSettings, a0, have):
+        """Re-run one branch of one Re from shifted start angles until it fills."""
+        df = have
+        for k in BRANCH_RETRY_OFFSETS:
+            start = float(np.clip(a0 + k * s.alpha_step, s.alpha_min, s.alpha_max))
+            new = self._session(airfoil, [re_num], s, (branch,), start)[re_num]
+            df = _merge(df, new)
+            if not self._branch_failed(df, branch, s, a0):
+                break
+        return df
+
+    def _run_xfoil(self, tmp: Path, script: list[str], timeout: float):
+        """Run one XFOIL process in `tmp`. XFOIL prints every iteration; a hung
+        XFOIL (diverged point, CD = inf) goes silent. The process is killed when
+        its output has not grown for `hang_timeout` s, or after `timeout` s.
+        Polar lines written before that are kept."""
+        (tmp / "input.txt").write_text("\n".join(script) + "\n")
+        log_path = tmp / "xfoil.log"
+        with open(tmp / "input.txt") as stdin, open(log_path, "w") as log:
+            proc = subprocess.Popen([self.xfoil_path], stdin=stdin, stdout=log,
+                                    stderr=subprocess.STDOUT, cwd=tmp)
+            start = last_change = time.monotonic()
+            last_size = -1
+            while proc.poll() is None:
+                time.sleep(0.05)
+                now = time.monotonic()
+                size = log_path.stat().st_size
+                if size != last_size:
+                    last_size, last_change = size, now
+                if now - last_change > self.hang_timeout or now - start > timeout:
+                    proc.kill()
+                    proc.wait()
+                    break
+
+    def _session(self, airfoil, re_list, s: XfoilSettings, branches=("up", "down"),
+                 a0: float | None = None) -> dict[float, pd.DataFrame]:
         tmp = Path(tempfile.mkdtemp(prefix="xf_", dir=self.workdir_root))
         try:
             files = [(f"u{i:02d}.pol", f"d{i:02d}.pol") for i in range(len(re_list))]
-            script = self._script(airfoil.xfoil_load_commands(), re_list, s, files)
-            log = open(tmp / "xfoil.log", "w") if self.keep_files else subprocess.DEVNULL
-            try:
-                subprocess.run([self.xfoil_path], input="\n".join(script) + "\n",
-                               text=True, cwd=tmp, stdout=log, stderr=subprocess.STDOUT,
-                               timeout=30 + self.timeout_per_re * len(re_list))
-            except subprocess.TimeoutExpired:
-                pass  # keep whatever was written before the hang
-            finally:
-                if log is not subprocess.DEVNULL:
-                    log.close()
+            script = self._script(airfoil.xfoil_load_commands(), re_list, s, files,
+                                  branches, s.alpha_start if a0 is None else a0)
+            self._run_xfoil(tmp, script, timeout=10 + self.timeout_per_re * len(re_list))
 
             out = {}
             for re_num, (up, dn) in zip(re_list, files):
@@ -203,8 +306,10 @@ class XfoilRunner:
                 shutil.rmtree(tmp, ignore_errors=True)
 
     @staticmethod
-    def _script(load_cmds, re_list, s: XfoilSettings, files) -> list[str]:
-        a0, step = s.alpha_start, abs(s.alpha_step)
+    def _script(load_cmds, re_list, s: XfoilSettings, files, branches=("up", "down"),
+                a0: float | None = None) -> list[str]:
+        a0 = s.alpha_start if a0 is None else a0
+        step = abs(s.alpha_step)
         cmd = ["PLOP", "G F", "",                     # graphics off
                *load_cmds,
                "PPAR", f"N {s.n_panels}", "", "",     # re-panel
@@ -220,13 +325,13 @@ class XfoilRunner:
                 cmd.append(f"RE {re_num:.0f}")
                 if solved:
                     cmd.append("INIT")
-            if s.alpha_max > a0:
+            if "up" in branches and s.alpha_max > a0:
                 cmd += [f"ALFA {a0}",                          # warm-up point
                         "PACC", up, "",
                         f"ASEQ {a0} {s.alpha_max} {step}",
                         "PACC"]
                 solved = True
-            if s.alpha_min < a0:
+            if "down" in branches and s.alpha_min < a0:
                 if solved:
                     cmd.append("INIT")
                 cmd += [f"ALFA {a0}",
@@ -262,6 +367,29 @@ def read_polar_file(path: Path) -> pd.DataFrame:
 
 def _empty() -> pd.DataFrame:
     return pd.DataFrame({c: pd.Series(dtype=float) for c in POLAR_COLUMNS})
+
+
+def _merge(a: pd.DataFrame, b: pd.DataFrame) -> pd.DataFrame:
+    """Union of two polars; points already in `a` win."""
+    frames = [f for f in (a, b) if len(f)]
+    if not frames:
+        return _empty()
+    return (pd.concat(frames, ignore_index=True)
+              .drop_duplicates("alpha", keep="first")
+              .sort_values("alpha", ignore_index=True))
+
+
+def _mirror(df: pd.DataFrame) -> pd.DataFrame:
+    """Symmetric section: add -alpha points from the alpha >= 0 data
+    (CL, CM odd; CD, CDp even; top and bottom transition swapped)."""
+    pos = df[df["alpha"] > 0]
+    if pos.empty:
+        return df
+    neg = pd.DataFrame({"alpha": -pos["alpha"].to_numpy(), "CL": -pos["CL"].to_numpy(),
+                        "CD": pos["CD"].to_numpy(), "CDp": pos["CDp"].to_numpy(),
+                        "CM": -pos["CM"].to_numpy(), "Top_Xtr": pos["Bot_Xtr"].to_numpy(),
+                        "Bot_Xtr": pos["Top_Xtr"].to_numpy()})
+    return _merge(df[df["alpha"] >= 0], neg)
 
 
 # ============================================================================
@@ -354,18 +482,27 @@ class PolarGrid:
 
     def at_re(self, re: float) -> "SectionPolar":
         """1D polar (on this grid's alpha points) at one Reynolds number,
-        linear in log Re between the bracketing XFOIL runs, clamped at the
-        grid ends. A point is NaN if either bracketing run is NaN there."""
+        linear in log Re, clamped at the grid ends.
+
+        Per alpha, only the runs that converged there are used: an isolated
+        failed run is bridged by its valid neighbours. A point is NaN only if
+        `re` lies outside the Re range of the runs that converged at that alpha
+        (e.g. beyond stall at the low-Re end), so no extrapolation in Re."""
         re = float(re)
         if len(self.re) == 1:
-            i, w = 0, 0.0
-        else:
-            x = np.log(np.clip(re, self.re[0], self.re[-1]))
-            lr = np.log(self.re)
-            i = int(np.clip(np.searchsorted(lr, x) - 1, 0, len(lr) - 2))
-            w = float((x - lr[i]) / (lr[i + 1] - lr[i]))
+            return SectionPolar(self.airfoil_name, re, self.alpha.copy(),
+                                self.cl[0].copy(), self.cd[0].copy(), self.cm[0].copy())
+        lr = np.log(self.re)
+        x = float(np.clip(np.log(re), lr[0], lr[-1]))
+        valid = np.isfinite(self.cl) & np.isfinite(self.cd) & np.isfinite(self.cm)
+
         def mix(a):
-            return a[i] if w == 0.0 else (1 - w) * a[i] + w * a[i + 1]
+            out = np.full(a.shape[1], np.nan)
+            for j in range(a.shape[1]):
+                ok = valid[:, j]
+                if ok.any() and lr[ok][0] - 1e-12 <= x <= lr[ok][-1] + 1e-12:
+                    out[j] = np.interp(x, lr[ok], a[ok, j])
+            return out
         return SectionPolar(self.airfoil_name, re, self.alpha.copy(),
                             mix(self.cl), mix(self.cd), mix(self.cm))
 
@@ -496,15 +633,16 @@ def _refined_extremum(x, y, i):
 #     grid = db.get_polar(AirfoilSpec.from_naca("2412"), re_values=[2e5, 3e5, 4e5])
 #     cl, cd, cm = grid.coefficients(alpha=4.0, re=3.2e5)
 #
-# You decide which Reynolds numbers to run (see `wing_adapter.re_samples`).
+# You decide which Reynolds numbers to run; the wing code always asks for
+# points of the fixed lattice `wing_adapter.re_lattice`, so the same Re values
+# come back for every speed and every wing.
 # Results are cached per (airfoil, settings, Re) in memory and, optionally, as
-# .npz files on disk, so re-running the same wing/flight condition while you
-# develop the lifting-line code does not call XFOIL again. Failed runs are
-# cached too.
+# .npz files on disk (one file per Re: polar_cache/<airfoil>_<settings>/re_*.npz).
+# XFOIL only runs for Re values not cached yet. Failed runs are cached too.
 
 class PolarDatabase:
     def __init__(self, runner: XfoilRunner, settings: XfoilSettings | None = None,
-                 cache_dir: str | Path | None = None, max_gap_fill: int = 2,
+                 cache_dir: str | Path | None = None, max_gap_fill: int = 4,
                  verbose: bool = False):
         self.runner = runner
         self.settings = settings or XfoilSettings()
@@ -598,12 +736,12 @@ class PolarDatabase:
 # (holding an AirfoilSpec or a NACA code per row), it is used automatically
 # instead of `wing.NACA`.
 #
-# Reynolds numbers: for one wing at one flight speed, Re varies along
-# the span due to chord variations. `re_samples` picks log-spaced Re
-# values covering the Re range of the wing.
-#
-# The lifting-line bridge then interpolates each
-# spanwise point to its own Re.
+# Reynolds numbers: Re = V c / nu varies along the span (chord) and with the
+# flight speed. XFOIL runs only at the fixed lattice values of `re_lattice`
+# (10^(k/8): ..., 75k, 100k, 133k, 178k, ...) that bracket the Re range needed;
+# the lifting-line bridge then interpolates each spanwise point to its own Re
+# (linear in log Re). A polar depends only on airfoil, XFOIL settings and Re,
+# so one set of lattice runs serves every wing and speed with that airfoil.
 
 NU_SEA_LEVEL = 1.46e-5     # kinematic viscosity of air, ISA sea level [m^2/s]
 
@@ -638,26 +776,52 @@ def wing_stations(wing, velocity: float, nu: float = NU_SEA_LEVEL) -> pd.DataFra
     return df.sort_values("y", ignore_index=True)
 
 
-def re_samples(re_needed, n_re: int = 5, re_floor: float = 3e4) -> np.ndarray:
-    """`n_re` log-spaced Reynolds numbers covering min..max of `re_needed`,
-    rounded to 3 significant figures. Values below `re_floor` (tiny tip
-    chords) are raised to it: XFOIL is unreliable there and the solver
-    clamps to the lowest run anyway."""
-    r = np.asarray(re_needed, float)
-    r = np.maximum(r[np.isfinite(r)], re_floor)
+def re_lattice(lo: float, hi: float, per_decade: int = 8, re_floor: float = 3e4) -> np.ndarray:
+    """Reynolds numbers on the fixed log lattice 10^(k / per_decade) (rounded to
+    3 significant figures) that cover lo..hi: from the lattice point at or below
+    lo up to the one at or above hi.
 
-    ## Max and min are extracted from Re number range of the full wing.
-    lo, hi = r.min(), r.max()
+    The points depend only on k, so widening lo..hi only adds points and never
+    moves existing ones: the polar cache keeps hitting when an envelope grows.
+    lo is raised to re_floor first (XFOIL is unreliable below it); a lattice
+    point below re_floor is replaced by re_floor itself."""
+    lo = max(float(lo), re_floor)
+    hi = max(float(hi), lo)
+    k_lo = int(np.floor(np.log10(lo) * per_decade + 1e-9))
+    k_hi = int(np.ceil(np.log10(hi) * per_decade - 1e-9))
+    vals = [float(f"{10 ** (k / per_decade):.3g}") for k in range(k_lo, k_hi + 1)]
+    vals = [max(v, float(re_floor)) for v in vals]
+    return np.unique(vals)
 
-    # In case the range is very small, just return the geometric mean (1 value).
-    if hi / lo < 1.05 or n_re < 2:
-        vals = [np.sqrt(lo * hi)]
-    else:
-        vals = np.geomspace(lo, hi, n_re)
-    return np.unique([float(f"{v:.3g}") for v in vals])
+
+def xfoil_settings_for(specs, template: XfoilSettings, margin_below: float
+                       ) -> dict[str, XfoilSettings]:
+    """XfoilSettings per airfoil of one wing, placed around each airfoil's
+    thin-airfoil zero-lift angle alpha_L0:
+
+      alpha_start = alpha_L0 of that airfoil (both sweeps start near zero lift)
+      alpha_min   = min over the wing's airfoils of alpha_L0 - margin_below
+                    (shared, so every airfoil of the wing has the same alpha grid)
+      alpha_max   = template.alpha_max
+
+    All values are rounded onto the template's alpha_step grid.
+    specs: {key: AirfoilSpec} (see wing_airfoils)."""
+    from dataclasses import replace
+    step = template.alpha_step
+    a_l0 = {k: s.alpha_L0_thin() for k, s in specs.items()}
+    alpha_min = round(float(np.floor((min(a_l0.values()) - margin_below) / step) * step), 6)
+    out = {}
+    for k, a in a_l0.items():
+        start = round(float(np.round(a / step) * step), 6) + 0.0   # + 0.0: no -0.0 in the key
+        out[k] = replace(template, alpha_min=alpha_min, alpha_start=start)
+    return out
 
 
-def wing_polars(wing, db: PolarDatabase, re_values) -> dict[str, PolarGrid]:
+def wing_polars(wing, db: PolarDatabase, re_values,
+                settings: dict[str, XfoilSettings] | None = None) -> dict[str, PolarGrid]:
     """PolarGrid at `re_values` for every airfoil on the wing.
+    settings: {airfoil_key: XfoilSettings} (see xfoil_settings_for); None = db default.
     Returns {airfoil_key: PolarGrid}; join to stations via 'airfoil_key'."""
-    return {k: db.get_polar(spec, re_values) for k, spec in wing_airfoils(wing).items()}
+    settings = settings or {}
+    return {k: db.get_polar(spec, re_values, settings=settings.get(k))
+            for k, spec in wing_airfoils(wing).items()}

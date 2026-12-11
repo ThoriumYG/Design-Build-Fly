@@ -48,20 +48,27 @@ BASELINE_DESIGN = {
     "max_velocity": 25.0,  # highest level-flight speed [m/s]; RFP: >= 25
     # --- wing (Aerodynamics) = the arguments of wing_creation.Wing ---
     # wing area, aspect ratio and MAC are results: aerodynamics.wing_area(dv), ...
+<<<<<<< HEAD
     "wing_root_chord": 0.2125,  # chord at the wing root [m]
     "wing_span": 2,  # tip to tip [m]; RFP: <= 2.0
     "wing_taper_ratio": 0.175,  # tip chord / root chord [-]
     "wing_ellipticity": 1.5,  # planform exponent [-]; 1 = straight taper, 2 = ellipse
+=======
+    "wing_root_chord": 0.19,  # chord at the wing root [m]
+    "wing_span": 2.0,  # tip to tip [m]; RFP: <= 2.0
+    "wing_taper_ratio": 0.3875,  # tip chord / root chord [-]
+    "wing_ellipticity": 1.625,  # planform exponent [-]; 1 = straight taper, 2 = ellipse
+>>>>>>> origin/main
     "wing_tip_twist": -3.0,  # tip twist, negative = washout [deg]; RFP: <= -1 deg
     "wing_spar_position": 25.0,  # spar position [% chord]
     "wing_NACA": "4408",  # NACA 4-digit airfoil (text)
     # --- components (Propulsion) ---
     "battery": "3S_2200_20C",  # key of init.batteries (text)
-    "motor": "A30-22S",  # key of init.motors (text)
-    "propeller": "APC_9x6",  # key of init.propellers (text)
+    "motor": "A30-16M",  # key of init.motors (text)
+    "propeller": "APC_9x7.5",  # key of init.propellers (text)
     # --- landing gear (bought parts, cost in propulsion.total_component_cost) ---
     "main_gear": "190x95",  # key of init.main_gears (text)
-    "n_wheels": 3,  # wheels 63 mm x 12 mm: 2 main + 1 nose [-]
+    "n_wheels": 2,  # wheels 63 mm x 12 mm: 2 main + 1 nose [-]
     "nose_gear_length": 0.15,  # length of nose gear wire [m]; PLACEHOLDER
 }
 
@@ -74,17 +81,17 @@ BASELINE_DESIGN = {
     "max_velocity": 25.0,  # highest level-flight speed [m/s]; RFP: >= 25
     # --- wing (Aerodynamics) = the arguments of wing_creation.Wing ---
     # wing area, aspect ratio and MAC are results: aerodynamics.wing_area(dv), ...
-    "wing_root_chord": 0.20,  # chord at the wing root [m]
-    "wing_span": 2.0,  # tip to tip [m]; RFP: <= 2.0
-    "wing_taper_ratio": 0.2,  # tip chord / root chord [-]
+    "wing_root_chord": 0.25,  # chord at the wing root [m]
+    "wing_span": 1.8,  # tip to tip [m]; RFP: <= 2.0
+    "wing_taper_ratio": 0.3,  # tip chord / root chord [-]
     "wing_ellipticity": 1.5,  # planform exponent [-]; 1 = straight taper, 2 = ellipse
     "wing_tip_twist": -3.0,  # tip twist, negative = washout [deg]; RFP: <= -1 deg
     "wing_spar_position": 25.0,  # spar position [% chord]
     "wing_NACA": "2410",  # NACA 4-digit airfoil (text)
     # --- components (Propulsion) ---
     "battery": "3S_2200_20C",  # key of init.batteries (text)
-    "motor": "A30-22S",  # key of init.motors (text)
-    "propeller": "APC_9x6",  # key of init.propellers (text)
+    "motor": "A30-16M",  # key of init.motors (text)
+    "propeller": "APC_9x7.5",  # key of init.propellers (text)
     # --- landing gear (bought parts, cost in propulsion.total_component_cost) ---
     "main_gear": "190x95",  # key of init.main_gears (text)
     "n_wheels": 3,  # wheels 63 mm x 12 mm: 2 main + 1 nose [-]
@@ -97,12 +104,14 @@ BUNDLED_XFOIL = REPO_ROOT / "tools" / "xfoil" / "windows" / "xfoil.exe"
 
 
 def xfoil_path():
-    """XFOIL executable: XFOIL_PATH if set, else the copy in tools/xfoil on
-    Windows, else `xfoil` on the PATH (macOS/Linux). See README.md."""
+    """XFOIL_PATH if set, else bundled runner/binary, else `xfoil` on PATH."""
     if os.environ.get("XFOIL_PATH"):
         return os.environ["XFOIL_PATH"]
     if sys.platform == "win32":
         return str(BUNDLED_XFOIL)
+    bundled_linux = REPO_ROOT / "tools" / "xfoil" / "linux" / "xfoil"
+    if sys.platform.startswith("linux") and bundled_linux.is_file():
+        return str(bundled_linux)
     return "xfoil"
 
 
@@ -110,7 +119,6 @@ AERO_SETTINGS = AeroSettings(
     xfoil_path=xfoil_path(),  # XFOIL executable (see xfoil_path above)
     n_wing_panels=20,  # stations of the wing table (wing_creation.Wing)
     n_llt_panels=30,  # lifting-line panels
-    n_re=6,  # XFOIL Reynolds numbers per flight speed
     # Drag of everything except the wing (the wing polar only has wing drag).
     # Given as a fixed drag area CD*A [m^2] divided by the wing area, so it does
     # not scale with the wing in span sweeps.

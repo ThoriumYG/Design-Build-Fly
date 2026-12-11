@@ -7,6 +7,10 @@ distribution, so their best values depend on each other.
 All other design variables are taken from BASELINE_DESIGN (fixed root chord
 and span, so the wing area changes over the grid).
 
+For every point it also gives the indicators that explain the score
+(mass, print time, cost breakdown, T_mission, knockdown factors), see
+design_evaluation.py.
+
 Run from the repo root:
     python -m analysis_and_optimization.taper_ellipticity_analysis
 """
@@ -16,21 +20,22 @@ import numpy as np
 
 from aerodynamics import aerodynamics
 from analysis_and_optimization.baseline_design import AERO_SETTINGS, BASELINE_DESIGN
-from performance import mission_sim as msim
-from performance.score_calculation import aircraft_cost, calc_score
-from structure import structures
+from analysis_and_optimization.design_evaluation import (EVALUATION_KEYS, evaluate_design,
+                                                         format_result)
 
 
 def taper_ellipticity_analysis(
     taper_ratios=None, ellipticities=None, base_design_variables=None, verbose=False
 ):
-    """Compute the score for every (taper ratio, ellipticity) combination.
+    """Evaluate every (taper ratio, ellipticity) combination.
 
     Returns a dict of numpy arrays:
         "taper_ratios"  (n_taper,)
         "ellipticities" (n_ell,)
-        "score", "T_mission", "d_to", "v_stall", "S"   each (n_ell, n_taper),
-        row = ellipticity, column = taper ratio (the layout contour plots expect).
+        one (n_ell, n_taper) grid per indicator of design_evaluation.EVALUATION_KEYS
+        ("score", "T_mission", "cost_AC", "cost_penalty", "print_time_h", "mass",
+        "v_stall", "f_stall", ...), row = ellipticity, column = taper ratio
+        "status"        (n_ell, n_taper) array of strings, "" = feasible
     """
     if taper_ratios is None:
         taper_ratios = np.round(np.arange(0.20, 0.50 + 1e-9, 0.05), 2)  # 0.20 ... 0.50
@@ -42,7 +47,8 @@ def taper_ellipticity_analysis(
     taper_ratios = np.asarray(taper_ratios, float)
     ellipticities = np.asarray(ellipticities, float)
     shape = (len(ellipticities), len(taper_ratios))
-    res = {key: np.zeros(shape) for key in ("score", "T_mission", "d_to", "v_stall", "S")}
+    res = {key: np.zeros(shape) for key in EVALUATION_KEYS}
+    res["status"] = np.empty(shape, dtype=object)
 
     n_total, n_done = shape[0] * shape[1], 0
     for i, ell in enumerate(ellipticities):
@@ -50,26 +56,15 @@ def taper_ellipticity_analysis(
             dv = dict(base_design_variables)  # copy, so the baseline is not modified
             dv["wing_taper_ratio"] = float(taper)
             dv["wing_ellipticity"] = float(ell)
-
-            t_mission, d_to = msim.mission_sim(dv)
-
-            m = structures.aircraft_mass(dv)
-            S = aerodynamics.wing_area(dv)
-            v_stall = aerodynamics.stall_speed(m, S, aerodynamics.CL_max(dv))
-
-            cost = aircraft_cost(dv)
-            score = calc_score(t_mission, cost, v_stall, d_to)
-
-            for key, value in zip(res, (score, t_mission, d_to, v_stall, S)):
-                res[key][i, j] = value
+            r = evaluate_design(dv)
+            for key in EVALUATION_KEYS:
+                res[key][i, j] = r[key]
+            res["status"][i, j] = r["status"]
 
             n_done += 1
             if verbose:
-                print(
-                    f"[{n_done:3d}/{n_total}] ell = {ell:4.2f} | taper = {taper:4.2f} | "
-                    f"S = {S:5.3f} m^2 | T_mission = {t_mission:7.1f} s | "
-                    f"d_to = {d_to:5.1f} m | v_stall = {v_stall:4.1f} m/s | score = {score:.2f}"
-                )
+                print(f"[{n_done:3d}/{n_total}] ell = {ell:4.2f} | taper = {taper:4.2f} | "
+                      + format_result(r))
 
     res["taper_ratios"] = taper_ratios
     res["ellipticities"] = ellipticities
@@ -83,26 +78,32 @@ def best_design(res):
 
 
 def plot_scores(res):
-    """Contour plots of score and T_mission over taper ratio and ellipticity.
-    The dashed line marks v_stall = 9.5 m/s (where the stall knockdown starts)."""
+    """2 x 3 contour plots: score, T_mission, cost_AC, printing penalty, print time,
+    mass. Dashed white line: v_stall = 9.5 m/s; red x: design failed."""
     T, E = np.meshgrid(res["taper_ratios"], res["ellipticities"])
     taper_best, ell_best, score_best = best_design(res)
+    failed = np.vectorize(bool)(res["status"])
 
-    fig, axes = plt.subplots(1, 2, figsize=(12, 5), sharey=True)
-    panels = [("score", "Score [-]"), ("T_mission", "T_mission [s]")]
-    for ax, (key, label) in zip(axes, panels):
+    panels = [("score", "Score [-]"), ("T_mission", "T_mission [s]"),
+              ("cost_AC", "cost_AC [EUR]"), ("cost_penalty", "Printing penalty [EUR]"),
+              ("print_time_h", "Print time [h]"), ("mass", "Mass [kg]")]
+    fig, axes = plt.subplots(2, 3, figsize=(16, 9), sharex=True, sharey=True)
+    for ax, (key, label) in zip(axes.flat, panels):
         cf = ax.contourf(T, E, res[key], levels=15, cmap="viridis")
         fig.colorbar(cf, ax=ax, label=label)
         if res["v_stall"].min() < 9.5 < res["v_stall"].max():
             cs = ax.contour(T, E, res["v_stall"], levels=[9.5], colors="w", linestyles="--")
             ax.clabel(cs, fmt="v_stall = 9.5 m/s", fontsize=8)
-        ax.plot(taper_best, ell_best, "r*", markersize=14,
-                label=f"best: taper = {taper_best:.2f}, ell = {ell_best:.2f}, "
-                      f"score = {score_best:.2f}")
+        if failed.any():
+            ax.plot(T[failed], E[failed], "rx", markersize=9, mew=2)
+        ax.plot(taper_best, ell_best, "r*", markersize=14)
+        ax.set_title(label.split(" [")[0])
+    for ax in axes[1]:
         ax.set_xlabel("Wing taper ratio c_tip / c_root [-]")
-        ax.set_title(label.split(" [")[0] + " vs. taper ratio and ellipticity")
-    axes[0].set_ylabel("Wing ellipticity [-] (1 = straight taper, 2 = ellipse)")
-    axes[0].legend(loc="lower left", fontsize=8)
+    for ax in axes[:, 0]:
+        ax.set_ylabel("Wing ellipticity [-]")
+    fig.suptitle(f"Taper ratio x ellipticity - best (red star): taper = {taper_best:.2f}, "
+                 f"ellipticity = {ell_best:.2f}, score = {score_best:.2f}")
     fig.tight_layout()
     plt.show()
 
