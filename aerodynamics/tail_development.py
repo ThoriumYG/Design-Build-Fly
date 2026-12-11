@@ -82,7 +82,7 @@ def sm(wing_obj, tail_obj, l_h):
     return check_sm(x_n, update_cg(), wing_obj.mac)
 
 def size_horizontal_tail(wing_obj, TAIL_DESIGN, tail_pos, design_velocity): # Todo: Verify all the distances here make sense
-    aero.configure(aero.AeroSettings(xfoil_path=r"C:\\xfoil\\xfoil.exe", n_llt_panels=30))
+    #aero.configure(aero.AeroSettings(xfoil_path=r"C:\\xfoil\\xfoil.exe", n_llt_panels=30))
     tail_obj =  aero.prepare(TAIL_DESIGN)
     x_cg_ac = l_acW_cg(update_cg(), wing_obj.wing.spar_position, wing_obj.wing.root_chord) # THIS HAS TO BE VERIFIED
     x_cg_ac_n = x_cg_ac/wing_obj.mac
@@ -123,6 +123,19 @@ def size_horizontal_tail(wing_obj, TAIL_DESIGN, tail_pos, design_velocity): # To
 def update_cg():
     return 0.025 # -0.05
 
+def size_vertical_tail(wing_obj, TAIL_DESIGN, tail_pos, design_velocity):
+    new_vertical_tail = TAIL_DESIGN
+    new_vertical_tail["wing_span"] = float(np.round(TAIL_DESIGN["wing_span"]/2, 2)) #
+    new_vertical_tail["wing_tip_twist"], new_vertical_tail["wing_ellipticity"] = 0, 1
+    S_tail_new = wing_obj.S * 0.05
+    new_vertical_tail["wing_root_chord"] = float(np.round(2 * S_tail_new / ((1 + new_vertical_tail["wing_taper_ratio"]) * new_vertical_tail["wing_span"]), 2))# float(np.round(2 * S_tail_new / ((1 + new_tail["wing_taper_ratio"]) * new_tail["wing_span"]), 2))
+    print(new_vertical_tail)
+    l_v = l_h_pos(tail_pos, wing_obj.wing.root_chord, new_vertical_tail["wing_root_chord"])
+    print("Vv: ", vertical_tail_volume_coefficient(l_v, S_tail_new, wing_obj.wing.wing_span, wing_obj.S))
+    return(new_vertical_tail)
+
+def vertical_tail_volume_coefficient(l_v, Sv, b, Sref):
+    return (Sv * l_v) / (Sref * b)
 
 
 def main():
@@ -158,8 +171,8 @@ def main():
     # res = moment_balance(main_wing, horizontal_tail, design_velocity, x_cg, l_h, 2, 0, 0, -4) # Note: Caution with the step size; Trimmed between -4 and -4.5 deg incidence
     #print(res)
     # Angle of attack defined as the fuselage angle to the incoming airflow
-    new_tail_obj = size_horizontal_tail(main_wing, TAIL_DESIGN, HTP_x_position, design_velocity)
-    #print(new_tail_obj)
+    #new_tail_obj = size_horizontal_tail(main_wing, TAIL_DESIGN, HTP_x_position, design_velocity)
+    new_vertical_tail_obj = size_vertical_tail(main_wing, TAIL_DESIGN, HTP_x_position, design_velocity)
 
 
     # Todo: Iterative solution, if the stability margin is not met
