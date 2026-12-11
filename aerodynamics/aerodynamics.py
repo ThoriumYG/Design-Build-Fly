@@ -105,7 +105,7 @@ class AeroSettings:
     n_llt_panels: int = 30                   # lifting-line panels (control points)
     n_re: int = 6                            # XFOIL Reynolds numbers per flight speed
     re_floor: float = 3e4                    # lower Re limit for XFOIL (tiny tip chords)
-    alphas_deg: tuple = tuple(np.round(np.arange(-4.0, 17.01, 0.5), 6))  # wing sweep, ascending
+    alphas_deg: tuple = tuple(np.round(np.arange(-8.0, 8, 0.5), 6))  # wing sweep, ascending
     xfoil: XfoilSettings = field(default_factory=lambda: XfoilSettings(
         alpha_min=-6, alpha_max=18, alpha_step=0.5, ncrit=init.ncrit))
     xfoil_workers: int = 4                   # parallel XFOIL processes
@@ -706,9 +706,16 @@ def main(argv=None):
     configure(replace(run_settings, verbose=True))
     model = prepare(BASELINE_DESIGN)
     report(model)
+
+    ## Print min stall speed and drag during cruise.
+    v_s = stall_speed(1.9464, model.wing.area(), model.CL_max(20))
+    print("Min stall speed: ", v_s)
+    
     if not args.no_plot:
         plot(model)
     return model
+
+
 
 
 if __name__ == "__main__":
