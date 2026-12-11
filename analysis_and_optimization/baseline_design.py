@@ -112,7 +112,6 @@ AERO_SETTINGS = AeroSettings(
     xfoil_path=xfoil_path(),  # XFOIL executable (see xfoil_path above)
     n_wing_panels=20,  # stations of the wing table (wing_creation.Wing)
     n_llt_panels=30,  # lifting-line panels
-    n_re=6,  # XFOIL Reynolds numbers per flight speed
     # Drag of everything except the wing (the wing polar only has wing drag).
     # Given as a fixed drag area CD*A [m^2] divided by the wing area, so it does
     # not scale with the wing in span sweeps.
