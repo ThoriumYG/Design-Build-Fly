@@ -20,24 +20,23 @@ def airspeed_drag_polar(design_variables, alpha_deg):
         #print(CD_w)
         #print(np.where(CL == CL_req)[0].tolist())
         S = wing_obj.S
-        drag += [(CD_w + aero.zero_lift_drag_coefficient(design_variables)) * 0.5 * init.rho * V**2 * S]
+        drag += [((CD_w + aero.zero_lift_drag_coefficient(design_variables)) * S + 0.05 * 0.09 * 1.28) * 0.5 * init.rho * V**2]
         speed += [V]
     #print("Speed: ", speed, "Drag: ", drag)
-
     return (speed, drag)
 # Need to select a CL: Find the index of tne given CL then take CD. CL dependent on alpha. Use sweep for that.
 
 
 def main():
     aero.configure(aero.AeroSettings(xfoil_path=r"C:\\xfoil\\xfoil.exe", n_llt_panels=30)) #30
-    (speed, drag) = airspeed_drag_polar(BASELINE_DESIGN, 0)
+    (speed, drag) = airspeed_drag_polar(BASELINE_DESIGN, 5)
     import matplotlib.pyplot as plt
+    
     plt.plot(speed, drag)
     plt.xlabel("Airspeed [m/s]")
     plt.ylabel("Drag [N]")
+    plt.grid()
     plt.show()
-
-
 
 
 if __name__ == "__main__":
