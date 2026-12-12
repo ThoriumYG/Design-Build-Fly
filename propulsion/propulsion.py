@@ -71,8 +71,25 @@ def max_thrust(design_variables):
 def battery_power_over_thrust(design_variables, T, v):
     """Electrical power the battery must deliver for thrust T [N] at airspeed
     v [m/s]. Returns float [W]. Used by: Performance in every phase.
-    Status: PLACEHOLDER P = T v / 0.55 (constant efficiency).
-    Later: solve the chain propeller -> motor -> ESC for this T and v."""
+    Status: PLACEHOLDER P = T v / 0.60 (constant powertrain efficiency).
+    Later: solve the chain propeller -> motor -> ESC for this T and v, see the
+    work-in-progress version battery_power_over_thrust_wip below."""
+    powertrain_efficiency_placeholder = 0.60  # Miro note: constant for now (lecture 50-70 %)
+    return T * v / powertrain_efficiency_placeholder
+
+
+def battery_power_over_thrust_wip(design_variables, T, v):
+    """WORK IN PROGRESS (Aleksei, PR #5) - not used by the mission yet.
+    Moved here unchanged on 11.12.2026 so the mission runs again with the
+    placeholder above. Open points before it can replace it:
+      - the xlsx file is not in the repo and is read from the current folder
+      - T (the requested thrust) is overwritten, so an array is returned
+      - n*2, D*4, n*3, D*5 should be n**2, D**4, n**3, D**5
+      - propeller diameter and file are fixed to the APC 9x7.5
+      - the file is read on every call (thousands of times per mission)
+    Original docstring:
+    Electrical power the battery must deliver for thrust T [N] at airspeed
+    v [m/s]. Returns float [W]. Used by: Performance in every phase."""
     XLSX = "APC_9x7.5_CT_CP_to_10000RPM.xlsx"
     D = 0.2286      # propeller diameter [m] (9 in)
     RHO = 1.225     # air density [kg/m^3]
