@@ -50,6 +50,7 @@ def wing_moment_coefficient(wing_obj, alpha, incidence, v):
     alpha_eff = alpha + incidence
     table, results = wing_obj.sweep(v)
     i = table.loc[table["alpha_deg"] == alpha_eff, "Cm"]
+    #print(i)
     j = i.tolist()[0]
     return j
     
@@ -58,6 +59,7 @@ def wing_lift_coefficient(wing_obj, alpha, incidence, v):
     #print(alpha_eff)
     table, results = wing_obj.sweep(v)
     i = table.loc[table["alpha_deg"] == alpha_eff, "CL"]
+    #print(table)
     j = i.tolist()[0]
     #print(j)
     return j
@@ -113,7 +115,7 @@ def size_horizontal_tail(wing_obj, TAIL_DESIGN, tail_pos, design_velocity): # To
     while moment_cg < 0:
         tail_incidence -= 1
         moment_cg = moment_balance(wing_obj, new_tail_obj, design_velocity, update_cg(), l_h, AoA_W, 0, 0, tail_incidence)
-        if tail_incidence < -6:
+        if tail_incidence <= -1:
             return moment_cg, False
     print(new_tail, " Incidence: ", tail_incidence, " SM: ", static_margin, " Moment CG: ", moment_cg)
     return [new_tail, tail_incidence]
@@ -151,7 +153,7 @@ def main():
         "wing_taper_ratio": 0.9,  # tip chord / root chord [-]
         "wing_ellipticity": 1.5,  # planform exponent [-]; 1 = straight taper, 2 = ellipse
         "wing_tip_twist": 0,  # tip twist, negative = washout [deg]; RFP: <= -1 deg
-        "wing_spar_position": 50.0,  # spar position [% chord]
+        "wing_spar_position": 25.0,  # spar position [% chord]
         "wing_NACA": "0010",  # NACA 4-digit airfoil (text) # Took 0012 due to the larger usable AoA range, but still ok Cd
     }
     HTP_x_position = 0.75 #m
@@ -171,7 +173,7 @@ def main():
     # res = moment_balance(main_wing, horizontal_tail, design_velocity, x_cg, l_h, 2, 0, 0, -4) # Note: Caution with the step size; Trimmed between -4 and -4.5 deg incidence
     #print(res)
     # Angle of attack defined as the fuselage angle to the incoming airflow
-    #new_tail_obj = size_horizontal_tail(main_wing, TAIL_DESIGN, HTP_x_position, design_velocity)
+    new_tail_obj = size_horizontal_tail(main_wing, TAIL_DESIGN, HTP_x_position, design_velocity)
     new_vertical_tail_obj = size_vertical_tail(main_wing, TAIL_DESIGN, HTP_x_position, design_velocity)
 
 
