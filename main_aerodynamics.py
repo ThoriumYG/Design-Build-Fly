@@ -42,13 +42,13 @@ CONFIGURATIONS = {
         "max_velocity": 25.0,              # [m/s]
 
         # --- Wing geometry ---
-        "wing_root_chord": 0.25,           # [m]
-        "wing_span": 1.8,                  # [m]
-        "wing_taper_ratio": 0.3,           # [-]
+        "wing_root_chord": 0.2125,           # [m]
+        "wing_span": 2.0,                  # [m]
+        "wing_taper_ratio": 0.175,           # [-]
         "wing_ellipticity": 1.5,           # 1 = straight, 2 = elliptical
         "wing_tip_twist": -3.0,            # [deg], negative = washout
         "wing_spar_position": 25.0,        # [% chord]
-        "wing_NACA": "2410",               # NACA airfoil designation
+        "wing_NACA": "4408",               # NACA airfoil designation
 
         # --- Propulsion ---
         "battery": "3S_2200_20C",
