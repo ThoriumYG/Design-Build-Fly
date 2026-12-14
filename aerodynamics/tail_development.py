@@ -104,7 +104,7 @@ def size_horizontal_tail(wing_obj, TAIL_DESIGN, tail_pos, design_velocity): # To
     #print(new_tail)
     new_tail["wing_ellipticity"] = 1
     new_tail["wing_root_chord"] = float(np.round(2 * S_tail_new / ((1 + new_tail["wing_taper_ratio"]) * new_tail["wing_span"]), 2))
-    print("changed tail ", new_tail)
+    print("changed horizontal tail ", new_tail)
     new_tail_obj = aero.prepare(new_tail)
     tail_incidence = 0
     AoA_W = 0
@@ -131,7 +131,7 @@ def size_vertical_tail(wing_obj, TAIL_DESIGN, tail_pos, design_velocity):
     new_vertical_tail["wing_tip_twist"], new_vertical_tail["wing_ellipticity"] = 0, 1
     S_tail_new = wing_obj.S * 0.05
     new_vertical_tail["wing_root_chord"] = float(np.round(2 * S_tail_new / ((1 + new_vertical_tail["wing_taper_ratio"]) * new_vertical_tail["wing_span"]), 2))# float(np.round(2 * S_tail_new / ((1 + new_tail["wing_taper_ratio"]) * new_tail["wing_span"]), 2))
-    print(new_vertical_tail)
+    print("new vertical tail", new_vertical_tail)
     l_v = l_h_pos(tail_pos, wing_obj.wing.root_chord, new_vertical_tail["wing_root_chord"])
     print("Vv: ", vertical_tail_volume_coefficient(l_v, S_tail_new, wing_obj.wing.wing_span, wing_obj.S))
     return(new_vertical_tail)
