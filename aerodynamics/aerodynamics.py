@@ -55,8 +55,10 @@ Main wing only in the lifting line. Parasite drag of other parts (fuselage,
 tail, gear, boom) can be added as optional DragComponent's in AeroSettings;
 none are active by default. The aircraft has an all-moving wing: a later trim
 step will set the wing incidence; for now the wing angle of attack is free and
-CL_max is the untrimmed wing value. Tail lift, NP_position and static_margin
-are not implemented yet.
+CL_max is the untrimmed wing value. Tail lift is not implemented yet.
+NP_position is wing only (neutral_point with no tail and no fuselage term):
+the V-tail, modelled as projected horizontal + vertical tailplanes, still has
+to be added, so static_margin is not meaningful yet.
 
 WHAT WE NEED FROM OTHER TEAMS (call these, never copy numbers)
 --------------------------------------------------------------
@@ -693,8 +695,23 @@ def lift_dist_max_speed(design_variables):
 
 def NP_position(design_variables):
     """Neutral point x_NP from the wing root leading edge [m], + = towards tail.
-    Status: NotImplementedError (XFLR5 stability analysis)."""
-    raise NotImplementedError("Aerodynamics: NP_position")
+    Returns float [m].  Used by: static_margin, stability check.
+    Status: WING ONLY. There are no tail (projected V-tail) design variables
+    and no fuselage moment term yet, so x_NP = wing aerodynamic centre and
+    static_margin is not meaningful until they are added."""
+    model = get_model(design_variables)
+    return neutral_point(
+        CL_alpha_W=wing_lift_curve_slope(model, settings().polar_velocity),
+        x_AC_W=wing_ac_position(model),
+        CM_alpha_fus=0.0,            # TODO: fuselage (Munk) moment term
+        CL_alpha_HT_isolated=0.0,    # TODO: tail, no tail design variables yet
+        x_AC_HT=0.0,
+        q_HT_over_q=0.9,
+        dalpha_HT_dalpha=1.0,
+        S_HT=0.0,
+        S=model.S,
+        c_mac=model.mac,
+    )
 
 
 def static_margin(design_variables):
@@ -802,6 +819,54 @@ def polar_family_summary(design_variables, re_refs=None) -> pd.DataFrame:
         re_refs = model.default_re_refs(stall_point(design_variables)["v_stall"],
                                         settings().v_envelope_max)
     return model.polar_family_summary(re_refs)
+
+
+# --- step 6: stability (neutral point) ------------------------------------------
+def wing_ac_position(model: AeroModel) -> float:
+    """Wing aerodynamic centre x_AC_W [m] from the wing root leading edge,
+    + = towards tail: the quarter chord of the MAC. Wing.create_table places
+    every section at x_LE = spar * (c_root - c), so the local quarter chord is
+    at spar * (c_root - c) + c / 4 (a straight line for spar = 25 %)."""
+    w = model.wing
+    return w.spar_position * (w.root_chord - model.mac) + 0.25 * model.mac
+
+
+def wing_lift_curve_slope(model: AeroModel, v, cl_fraction=0.7) -> float:
+    """Wing lift-curve slope CL_alpha_W [1/rad]: least-squares slope of the
+    lifting-line sweep at speed v, on the attached branch up to
+    cl_fraction * CL_max (linear range)."""
+    table, _ = model.sweep(v)
+    t = table.loc[model._attached_branch(v)]
+    t = t[t["CL"] <= cl_fraction * t["CL"].max()]
+    if len(t) < 2:
+        raise RuntimeError(f"Too few linear-range sweep points for CL_alpha at v = {v} m/s")
+    slope_per_deg = np.polyfit(t["alpha_deg"].to_numpy(float), t["CL"].to_numpy(float), 1)[0]
+    return float(np.degrees(slope_per_deg))
+
+
+def neutral_point(CL_alpha_W, x_AC_W, CM_alpha_fus, CL_alpha_HT_isolated, x_AC_HT,
+                  q_HT_over_q, dalpha_HT_dalpha, S_HT, S, c_mac):
+    """Neutral point x_NP [m] from the wing root leading edge, + = towards tail.
+
+        CL_alpha_HT = q_HT/q * (1 - deps/dalpha) * S_HT/S * CL_alpha_HT_isolated
+        x_NP = (CL_alpha_W x_AC_W - CM_alpha_fus c_mac + CL_alpha_HT x_AC_HT)
+               / (CL_alpha_W + CL_alpha_HT)
+
+    (moment balance about the root leading edge; NP = where dCM/dalpha = 0).
+    CL_alpha_W           wing lift-curve slope                       [1/rad]
+    x_AC_W, x_AC_HT      wing / tail aerodynamic centre              [m]
+    CM_alpha_fus         fuselage moment derivative, nose-up +,
+                         referenced to S and c_mac (> 0 destabilizing) [1/rad]
+    CL_alpha_HT_isolated lift-curve slope of the tail on its own area [1/rad]
+    q_HT_over_q          tail dynamic pressure ratio eta_H           [-]
+    dalpha_HT_dalpha     1 - downwash gradient deps/dalpha           [-]
+    S_HT                 horizontal tail area; for the V-tail the
+                         projected horizontal area                   [m^2]
+    S, c_mac             wing reference area [m^2], wing MAC [m]
+    S_HT = 0 gives the wing(-fuselage) neutral point."""
+    CL_alpha_HT = q_HT_over_q * dalpha_HT_dalpha * (S_HT / S) * CL_alpha_HT_isolated
+    return ((CL_alpha_W * x_AC_W - CM_alpha_fus * c_mac + CL_alpha_HT * x_AC_HT)
+            / (CL_alpha_W + CL_alpha_HT))
 
 
 # ============================================================================
@@ -1004,53 +1069,3 @@ if __name__ == "__main__":
     from aerodynamics import aerodynamics as _aero
 
     _aero.main()
-# --- step 6: stability ---------------------------------------------------------
-
-def neutral_point_from_polar(x_CG, c_mac, dCM_dCL):
-    """Neutral point position [m] from the pitching moment
-    gradient with respect to the aircraft lift coefficient.
-    Pitching moment must be referenced to the CG,
-    with positive moment being nose-up."""
-
-    return x_CG - c_mac * dCM_dCL
-
-def neutral_point(CM_alpha_W, CM_alpha_fus, CM_alpha_HT, CL_alpha_W, CL_alpha_HT, c_mac):
-    """Neutral point position [m] using the pitching moment
-    and lift derivatives of the individual aircraft components.
-    Moment terms follow the sign convention of the lecture equation."""
-
-    return c_mac * ((CM_alpha_W - CM_alpha_fus + CM_alpha_HT)/ (CL_alpha_W + CL_alpha_HT))
-
-
-def neutral_point_expanded(CL_alpha_W, x_AC_W, CM_alpha_fus, CL_alpha_HT_isolated, x_AC_HT,
-                           q_HT_over_q, dalpha_HT_dalpha, S_HT, S, c_mac):
-    """Neutral point position [m] using individual aerodynamic
-    centre positions, lift-curve slopes, tail dynamic pressure
-    ratio and downwash correction."""
-
-    CL_alpha_HT = (q_HT_over_q * dalpha_HT_dalpha * (S_HT / S) * CL_alpha_HT_isolated)
-
-    return (CL_alpha_W * x_AC_W - CM_alpha_fus * c_mac + CL_alpha_HT * x_AC_HT) / (CL_alpha_W + CL_alpha_HT)
-
-"""
-Variable conventions for neutral point calculation:
-----------------------------------------------------------------------------
-CM_alpha_W           Wing pitching moment contribution             [1/rad]
-CM_alpha_fus         Fuselage pitching moment derivative          [1/rad]
-CM_alpha_HT          Tail pitching moment contribution             [1/rad]
-CL_alpha_W           Wing lift-curve slope                        [1/rad]
-CL_alpha_HT          Effective tail lift-curve slope              [1/rad]
-CL_alpha_HT_isolated Isolated tail lift-curve slope               [1/rad]
-x_AC_W               Wing aerodynamic centre position            [m]
-x_AC_HT              Tail aerodynamic centre position            [m]
-q_HT_over_q          Tail-to-freestream dynamic pressure ratio     [-]
-dalpha_HT_dalpha     Tail AoA gradient (1 - downwash gradient)     [-]
-S_HT                 Horizontal tail reference area               [m^2]
-S                    Wing reference area                          [m^2]
-c_mac                Wing mean aerodynamic chord                  [m]
-x_NP                 Aircraft neutral point position              [m]
-
-All longitudinal positions share the wing root leading edge as
-their reference origin, positive towards the tail.
-Moment contributions follow the lecture equation's sign convention.
-"""
