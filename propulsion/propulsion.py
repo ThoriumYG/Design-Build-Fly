@@ -37,8 +37,7 @@ import math
 from scipy.optimize import brentq
 import initializations as init
 import numpy as np
-import pandas as pd
-
+import json
 
 # ============================================================================
 # PART A - OUTPUTS (other teams call these)
@@ -71,38 +70,38 @@ def max_thrust(design_variables):
 def battery_power_over_thrust(design_variables, T, v):
     """Electrical power the battery must deliver for thrust T [N] at airspeed
     v [m/s]. Returns float [W]. Used by: Performance in every phase.
-    Status: PLACEHOLDER P = T v / 0.55 (constant efficiency).
-    Later: solve the chain propeller -> motor -> ESC for this T and v."""
-    XLSX = "APC_9x7.5_CT_CP_to_10000RPM.xlsx"
-    D = 0.2286      # propeller diameter [m] (9 in)
-    RHO = 1.225     # air density [kg/m^3]
-
-    # 1) Read static C_T / C_P table (2000 ... 10000 RPM, step 500)
-    df = pd.read_excel(XLSX, sheet_name="Static_Extrapolated", nrows=17)
-    rpm_tab = df["RPM [1/min]"].to_numpy()
-    ct_tab = df["C_T fit [-]"].to_numpy()
-    cp_tab = df["C_P fit [-]"].to_numpy()
-
-    # 2) Our RPM interval: 2000 ... 10000
-    rpm = np.arange(2000, 10001, 100)
-
-    # 3) Interpolate C_T, C_P at each RPM
-    ct = np.interp(rpm, rpm_tab, ct_tab)
-    cp = np.interp(rpm, rpm_tab, cp_tab)
-
-    # 4) Thrust, power, torque (static, V = 0)
+    Status: PLACEHOLDER P = T v / 0.60 (constant powertrain efficiency).
+    Later: solve the chain propeller -> motor -> ESC for this T and v, see the
+    work-in-progress version battery_power_over_thrust_wip below."""
+    battery = design_variables["battery"] # "3S_2200_20C"
+    motor = design_variables["motor"] # "A30-28S"
+    propeller = design_variables["propeller"] # "APC_9x6"
+    propeller_name_json = f"{propeller}.json" # "APC_9x6.json"
     
-    n = rpm / 60.0                      # [rev/s]
-    J= v * 60 / (n*D)                  # Find J 
-    T = ct * RHO * n*2 * D*4          # thrust [N]
-    P = cp * RHO * n*3 * D*5          # shaft power [W]
-    Q = P / (2 * np.pi * n)             # torque [N*m]
+    s, Q_battery, C_rate, battery_mass, battery_price = init.batteries[battery] # (3, 7920.0, 20, 0.167, 23.0)
+    motor_mass, motor_price, K_v, R_i, I0 = init.motors[motor] # (0.083, 76.0, 1140, 0.068, 1.1)
+    propeller_diameter_m, _, propeller_mass, propeller_price = init.propellers[propeller] # (9 * 0.0254, 6.0 * 0.0254, 0.019, 4.0)
+    rho = init.rho
+    SoC = 0.3 # O.3 fixed for reference, feel free to change the value you prefer
+    with open(propeller_name_json, "r", encoding="utf-8") as f:
+        data = json.load(f)
 
-    eta_prop = ct * J / cp
+    required_J = brentq(find_J, 0.01, 1, args=(T, v, data, propeller_diameter_m, rho)) # Add def find_J
 
-    powertrain_efficiency_placeholder = 0.60  # Miro note: constant for now (lecture 50-70 %)
-    # Add motor efficiency
-    # Add ESC efficiency
+    rpm = v * 60 / (required_J * propeller_diameter_m)
+    c_p = get_cp(data, rpm, required_J)
+    P_required = rho * (v / required_J)**3 * propeller_diameter_m**2 * c_p
+
+    I_esc = P_required / rpm * K_v + I0
+    U_esc = rpm / K_v + I_esc * R_i
+    eta_motor = P_required / (U_esc * I_esc)
+    
+    eta_propeller = get_eta_propeller(data, rpm, required_J)
+
+    eta_esc = get_battery_current(U_esc, I_esc, SoC, Q_battery, C_rate, 3)
+
+    powertrain_efficiency_placeholder = eta_propeller * eta_motor * eta_esc
+    
     return T * v / powertrain_efficiency_placeholder
 
 
@@ -243,3 +242,130 @@ def power_balance(I_battery, theta_ESC, K_v, R_m, I_idle, C_t, C_p, diameter_of_
     P_prop = propeller_power(C_p, max_rpm, diameter_of_propeller_m)
     P_shaft = (U_esc - I_esc * R_m) * (I_esc - I_idle)
     return P_shaft - P_prop 
+
+def find_J(required_J, drag, v, data, propeller_diameter_m, rho): # Add eta_propeller
+    rpm = v * 60 / (required_J * propeller_diameter_m)
+    c_t = get_ct(data, rpm, required_J)
+    T_required = rho * (v / required_J)**2 * propeller_diameter_m**2 * c_t
+    return T_required - drag
+
+
+def get_ct(data, rpm, J):
+    rpms = sorted(int(k) for k in data["data_by_rpm"].keys()) # Creates a sorted list of all RPM values
+    rpm_clipped = np.clip(rpm, rpms[0], rpms[-1]) # Updated rpm w.r.t entry BCs: if rpm < 1000 or rpm > 20000, the smallest and highest values are taken 
+    
+    idx = np.searchsorted(rpms, rpm_clipped) # Finds the index, where the rpm will be entered (i.e idx of 6000 for rpm = 5600)
+    r_low = rpms[max(0, idx - 1)] # Capture the value of lower neighbor (5000 for rpm = 5600)
+    r_high = rpms[min(len(rpms) - 1, idx)] # Capture the value of highter neighbor (6000 for rpm = 5600)
+    
+    rows_low = data["data_by_rpm"][str(r_low)] # Captures all the coefficients and other value from json for r_low
+    ct_low = np.interp(J, [r["J"] for r in rows_low], [r["Ct"] for r in rows_low]) # Ouputs the ct_value for the given J at r_low
+    
+    if r_low == r_high:
+        return float(ct_low)
+        
+    rows_high = data["data_by_rpm"][str(r_high)] # Captures all the coefficients and other value from json for r_high
+    ct_high = np.interp(J, [r["J"] for r in rows_high], [r["Ct"] for r in rows_high]) # Ouputs the ct_value for the given J at r_high
+    
+    # Linear interpolation between r_low и r_high
+    weight = (rpm_clipped - r_low) / (r_high - r_low) # (10400 - 10000) / (11000 - 10000) = 0.4 (for rpm = 10400)
+    return float(ct_low + weight * (ct_high - ct_low)) # return c_t value for the exact rpm value
+
+
+def get_cp(data, rpm, J):
+    rpms = sorted(int(k) for k in data["data_by_rpm"].keys()) # Creates a sorted list of all RPM values
+    rpm_clipped = np.clip(rpm, rpms[0], rpms[-1]) # Updated rpm w.r.t entry BCs: if rpm < 1000 or rpm > 20000, the smallest and highest values are taken 
+    
+    idx = np.searchsorted(rpms, rpm_clipped) # Finds the index, where the rpm will be entered (i.e idx of 6000 for rpm = 5600)
+    r_low = rpms[max(0, idx - 1)] # Capture the value of lower neighbor (5000 for rpm = 5600)
+    r_high = rpms[min(len(rpms) - 1, idx)] # Capture the value of highter neighbor (6000 for rpm = 5600)
+    
+    rows_low = data["data_by_rpm"][str(r_low)] # Captures all the coefficients and other value from json for r_low
+    cp_low = np.interp(J, [r["J"] for r in rows_low], [r["Cp"] for r in rows_low]) # Ouputs the cp_value for the given J at r_low
+    
+    if r_low == r_high:
+        return float(cp_low)
+        
+    rows_high = data["data_by_rpm"][str(r_high)] # Captures all the coefficients and other value from json for r_high
+    cp_high = np.interp(J, [r["J"] for r in rows_high], [r["Cp"] for r in rows_high]) # Ouputs the cp_value for the given J at r_high
+    
+    # Linear interpolation between r_low и r_high
+    weight = (rpm_clipped - r_low) / (r_high - r_low) # (10400 - 10000) / (11000 - 10000) = 0.4 (for rpm = 10400)
+    return float(cp_low + weight * (cp_high - cp_low)) # return c_t value for the exact rpm value
+
+    
+def get_eta_propeller(data, rpm, J): # Pe & eta_propeller are the same things, but differnt names
+    rpms = sorted(int(k) for k in data["data_by_rpm"].keys()) # Creates a sorted list of all RPM values
+    rpm_clipped = np.clip(rpm, rpms[0], rpms[-1]) # Updated rpm w.r.t entry BCs: if rpm < 1000 or rpm > 20000, the smallest and highest values are taken 
+    
+    idx = np.searchsorted(rpms, rpm_clipped) # Finds the index, where the rpm will be entered (i.e idx of 6000 for rpm = 5600)
+    r_low = rpms[max(0, idx - 1)] # Capture the value of lower neighbor (5000 for rpm = 5600)
+    r_high = rpms[min(len(rpms) - 1, idx)] # Capture the value of highter neighbor (6000 for rpm = 5600)
+    
+    rows_low = data["data_by_rpm"][str(r_low)] # Captures all the coefficients and other value from json for r_low
+    Pe_low = np.interp(J, [r["J"] for r in rows_low], [r["Pe"] for r in rows_low]) # Ouputs the Pe_value for the given J at r_low
+    
+    if r_low == r_high:
+        return float(Pe_low)
+        
+    rows_high = data["data_by_rpm"][str(r_high)] # Captures all the coefficients and other value from json for r_high
+    Pe_high = np.interp(J, [r["J"] for r in rows_high], [r["Pe"] for r in rows_high]) # Ouputs the Pe_value for the given J at r_high
+    
+    # Linear interpolation between r_low и r_high
+    weight = (rpm_clipped - r_low) / (r_high - r_low) # (10400 - 10000) / (11000 - 10000) = 0.4 (for rpm = 10400)
+    return float(Pe_low + weight * (Pe_high - Pe_low)) # return Pe value for the exact rpm value
+
+
+def get_battery_voltage(soc, I_battery, Q, C, s=3):
+    """
+    Returns the battery voltage w.r.t SoC & current of the battery
+    """
+    # Typical OCV curve of Li-Po battery cell 
+    soc_points = [0.00, 0.05, 0.15, 0.30, 0.50, 0.75, 0.90, 1.00]
+    u_cell_points = [3.20, 3.45, 3.62, 3.70, 3.76, 3.88, 4.05, 4.20]
+    
+    # U0(SoC)
+    soc_clipped = np.clip(soc, 0.0, 1.0) # Boundary restrictions
+    U0 = s * float(np.interp(soc_clipped, soc_points, u_cell_points))
+    
+    # Internal battery resistance
+    Q_Ah = Q / 3600.0
+    R_internal_cell = (3.367e-3 * C + 0.4097) / (C * Q_Ah)
+    R_batt = s * R_internal_cell
+    
+    # U_battery under external load
+    U_battery = U0 - I_battery * R_batt
+    return U_battery
+
+
+def get_battery_current(U_esc_out, I_esc, soc, Q, C, s=3):
+    """
+    Returns the battery current I_battery [А] via brentq out of ESC power balance.
+    """
+    P_esc_out = U_esc_out * I_esc 
+
+    U0 = get_battery_voltage(soc, I_battery=0.0, Q=Q, C=C, s=s)
+    Q_Ah = Q / 3600.0
+    R_batt = s * ((3.367e-3 * C + 0.4097) / (C * Q_Ah))
+
+    I_max_limit = U0 / (2.0 * R_batt)
+
+    def esc_power_residual(I_bat):
+        U_bat = U0 - I_bat * R_batt
+        theta_esc = U_esc_out / U_bat
+        eta_esc = 0.75 + 0.2 * theta_esc
+        P_bat = U_bat * I_bat
+        return P_bat * eta_esc - P_esc_out
+
+    if esc_power_residual(I_max_limit) < 0:
+        raise ValueError("Battery cannot supply the required power at current SoC")
+
+    I_battery = brentq(esc_power_residual, 0.0, I_max_limit)
+    U_battery = U0 - I_battery * R_batt
+    theta_esc = U_esc_out / U_battery
+    eta_esc = 0.75 + 0.2 * theta_esc
+    
+    if theta_esc > 1.0:
+        raise ValueError(f"Required throttle theta_ESC = {theta_esc:.2f} > 1.0 (not enough voltage)")
+
+    return eta_esc
