@@ -119,8 +119,9 @@ def main(design_variables=None):
     S = aerodynamics.wing_area(dv)
     CL_max = aerodynamics.CL_max(dv)
     v_stall = aerodynamics.stall_speed(m, S, CL_max)
-    print(f"S = {S:.3f} m^2, AR = {dv['wing_span'] ** 2 / S:.1f}, CL_max = {CL_max:.2f}, "
-          f"v_stall = {v_stall:.2f} m/s")
+    mac = aerodynamics.get_model(dv).mac  # mean aerodynamic chord of the lifting-line geometry
+    print(f"S = {S:.3f} m^2, AR = {dv['wing_span'] ** 2 / S:.1f}, MAC = {mac * 1e3:.1f} mm, "
+          f"CL_max = {CL_max:.2f}, v_stall = {v_stall:.2f} m/s")
 
     print("\n=== MISSION ===")
     t_mission, d_to = msim.mission_sim(dv, verbose=True)
