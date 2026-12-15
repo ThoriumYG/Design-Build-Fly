@@ -10,20 +10,20 @@ import initializations as init
 
 def shell_mass(panel):
     """Printed shell of one panel: m = rho_PETG * (2*t_shell*S_wet + infill*V) [kg]."""
-    return init.rho_PETG * (1 * init.t_shell * panel.wetted_area + init.infill * panel.volume)
+    return init.rho_PETG * (2 * init.t_shell * panel.wetted_area + init.infill * panel.volume)
 
 
 def shell_mean_chord(panel):
     """Chord averaged with the shell mass of every piece. The centroid of a section is
     at x_centroid*c, so the shell centroid is at x_centroid * this chord."""
-    weight = 1 * init.t_shell * panel.wetted_pieces + init.infill * panel.volume_pieces
+    weight = 2 * init.t_shell * panel.wetted_pieces + init.infill * panel.volume_pieces
     chord_middle = (panel.chord[:-1] + panel.chord[1:]) / 2
     return (weight * chord_middle).sum() / weight.sum()
 
 
 def printed_volume(panel, web):
     """Printed material of one panel: shell + infill + spar web [m^3]."""
-    return 1 * init.t_shell * panel.wetted_area + init.infill * panel.volume + web.volume
+    return 2 * init.t_shell * panel.wetted_area + init.infill * panel.volume + web.volume
 
 
 def print_cost(print_time):
