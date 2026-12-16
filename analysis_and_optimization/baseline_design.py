@@ -34,7 +34,7 @@ Units: always SI (m, kg, s, N, W, V, A, rad), costs in EUR.
 """
 
 import math
-from mimetypes import init
+import initializations as init
 import os
 import sys
 from pathlib import Path
@@ -70,6 +70,7 @@ BASELINE_DESIGN = {
     "tail_panel_length": 0.25,  # true length along one panel (one side) [m]  # PLACEHOLDER (Aero)
     "tail_root_chord": 0.12,  # [m]  # PLACEHOLDER (Aero)
     "tail_tip_chord": 0.10,  # [m]  # PLACEHOLDER (Aero)
+    "tail_ellipticity": 1.0,  # planform exponent [-]; 1 = straight taper, 2 = ellipse  # PLACEHOLDER (Aero)
     "tail_NACA": "0009",  # PLACEHOLDER (Aero)
     "x_tail_le": init.l_boom,  # x of the tail root LE from the spar [m]  # PLACEHOLDER (CAD)
     "tail_angle": math.radians(40.0),
