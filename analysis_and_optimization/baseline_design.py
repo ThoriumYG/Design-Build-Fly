@@ -33,6 +33,8 @@ Rules:
 Units: always SI (m, kg, s, N, W, V, A, rad), costs in EUR.
 """
 
+import math
+from mimetypes import init
 import os
 import sys
 from pathlib import Path
@@ -63,6 +65,14 @@ BASELINE_DESIGN = {
     "main_gear": "190x95",  # key of init.main_gears (text)
     "n_wheels": 2,  # wheels 63 mm x 12 mm: 2 main + 1 nose [-]
     "nose_gear_length": 0.15,  # length of nose gear wire [m]; PLACEHOLDER
+
+#V-tail (Aerodynamics) = the arguments of wing_creation.Wing, but for the tail panels
+    "tail_panel_length": 0.25,  # true length along one panel (one side) [m]  # PLACEHOLDER (Aero)
+    "tail_root_chord": 0.12,  # [m]  # PLACEHOLDER (Aero)
+    "tail_tip_chord": 0.10,  # [m]  # PLACEHOLDER (Aero)
+    "tail_NACA": "0009",  # PLACEHOLDER (Aero)
+    "x_tail_le": init.l_boom,  # x of the tail root LE from the spar [m]  # PLACEHOLDER (CAD)
+    "tail_angle": math.radians(40.0),
 }
 
 # Initial Baseline Design
